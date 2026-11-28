@@ -14,6 +14,7 @@
     "deadcode": "knip --no-progress",
     "db:check": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/db-check.ts",
     "db:schema": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/db-schema.ts",
+    "db:index": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/db-index.ts",
     "smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/smoke.ts",
     "retrieval:smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/hybrid-smoke.ts",
     "store:smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/store-smoke.ts",
