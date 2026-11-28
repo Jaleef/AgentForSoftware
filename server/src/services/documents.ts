@@ -145,7 +145,7 @@ export async function saveParsedDocument(options: SaveParsedOptions): Promise<St
     }
   }
 
-  const settings = readSettings().llm;
+  const settings = (await readSettings()).llm;
   if (options.useLlm && !settings.mock && settings.apiKey) {
     doc.status = "enriching";
     void runEnrichment(doc.id);
@@ -183,7 +183,7 @@ async function runEnrichmentInternal(docId: string): Promise<void> {
   const store = await getStore();
   const doc = store.documents.find((d) => d.id === docId);
   if (!doc) return;
-  const settings = readSettings().llm;
+  const settings = (await readSettings()).llm;
   if (!settings.apiKey || settings.mock) {
     await mutateStore((data) => {
       const target = data.documents.find((d) => d.id === docId);

@@ -1,14 +1,15 @@
 /**
- * SQLite 持久化与设置存储。
+ * PostgreSQL 持久化与设置存储。
  *
- * 对外仍暴露 StoreData 和原有 getStore()/mutateStore() 接口；内部使用
- * node:sqlite，每个顶层实体一行、payload 保存完整 JSON。
+ * 对外保留 StoreData 和 getStore()/mutateStore() 接口；内部使用 pg.Pool，
+ * 顶层实体仍以 payload JSONB 存储。需求/原子/设计/链接四张表在后续
+ * repository 步骤接管，当前先完成基础业务表切换。
  */
 
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DatabaseSync } from "node:sqlite";
+import type { Pool, PoolClient } from "pg";
 import type {
   AppSettings,
   Campaign,
@@ -20,15 +21,12 @@ import type {
 } from "./types.js";
 import { nowIso } from "./util/id.js";
 import { applyEnvOverrides } from "./config/env.js";
-import { openDatabase, withTransaction } from "./storage/db.js";
-import { ensureSchema } from "./storage/schema.js";
-import { migrateLegacyJson } from "./storage/migrate.js";
+import { closePostgres, getPostgresPool } from "./storage/postgres.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..");
 export const dataDir = process.env.DATA_DIR ? resolve(process.env.DATA_DIR) : resolve(packageRoot, "..", "data");
 export const uploadsDir = join(dataDir, "uploads");
-export const databaseFile = join(dataDir, "app.db");
 
 const emptyStore: StoreData = {
   version: 1,
@@ -45,9 +43,9 @@ interface PersistedRows {
   campaigns: Map<string, string>;
 }
 
-let db: DatabaseSync | null = null;
 let cache: StoreData | null = null;
 let persisted: PersistedRows = emptyRows();
+let loading: Promise<StoreData> | null = null;
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function emptyRows(): PersistedRows {
@@ -59,52 +57,35 @@ function emptyRows(): PersistedRows {
   };
 }
 
-/** 保证 dataDir 和 uploadDir 两个文件夹都存在 */
 function ensureDirs(): void {
   for (const dir of [dataDir, uploadsDir]) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   }
 }
 
-/** Open the database lazily and perform the one-time JSON migration. */
-function getDb(): DatabaseSync {
-  if (db) return db;
+function pool(): Pool {
   ensureDirs();
-  const opened = openDatabase(databaseFile);
-  ensureSchema(opened);
+  return getPostgresPool();
+}
+
+async function readPayloads<T>(client: PoolClient, table: string): Promise<T[]> {
+  const result = await client.query<{ payload: T }>(`SELECT payload FROM ${table} ORDER BY id`);
+  return result.rows.map((row) => row.payload);
+}
+
+async function loadFromDb(): Promise<StoreData> {
+  const client = await pool().connect();
   try {
-    const migration = migrateLegacyJson(opened, dataDir);
-    if (migration.migrated) {
-      console.log(`[store] 已迁移 JSON → SQLite：${databaseFile}`);
-    }
-    for (const warning of migration.warnings) console.warn(`[store] ${warning}`);
-    for (const backup of migration.backups) console.log(`[store] 旧数据备份：${backup}`);
-  } catch (error) {
-    opened.close();
-    throw new Error(`SQLite 迁移失败，原 JSON 文件已保留：${(error as Error).message}`);
+    const [projects, documents, snapshots, campaigns] = await Promise.all([
+      readPayloads<Project>(client, "projects"),
+      readPayloads<StoredDocument>(client, "documents"),
+      readPayloads<CodeSnapshot>(client, "snapshots"),
+      readPayloads<Campaign>(client, "campaigns"),
+    ]);
+    return { version: 1, projects, documents, snapshots, campaigns };
+  } finally {
+    client.release();
   }
-  db = opened;
-  return db;
-}
-
-function readPayloads<T>(database: DatabaseSync, table: string): T[] {
-  return (database.prepare(`SELECT payload FROM ${table} ORDER BY rowid`).all() as Array<{ payload: string }>).map(
-    (row) => JSON.parse(row.payload) as T,
-  );
-}
-
-function loadFromDb(): StoreData {
-  const database = getDb();
-  const versionRow = database.prepare("SELECT value FROM meta WHERE key = ?").get("store_version") as
-    | { value?: string }
-    | undefined;
-  return {
-    version: Number(versionRow?.value ?? 1),
-    projects: readPayloads<Project>(database, "projects"),
-    documents: readPayloads<StoredDocument>(database, "documents"),
-    snapshots: readPayloads<CodeSnapshot>(database, "snapshots"),
-    campaigns: readPayloads<Campaign>(database, "campaigns"),
-  };
 }
 
 function rowsFrom(data: StoreData): PersistedRows {
@@ -116,40 +97,44 @@ function rowsFrom(data: StoreData): PersistedRows {
   };
 }
 
-function upsert(
-  database: DatabaseSync,
+async function upsert(
+  client: PoolClient,
   table: string,
   columns: string[],
   values: unknown[],
-): void {
-  const placeholders = columns.map(() => "?").join(", ");
+): Promise<void> {
+  const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
   const updates = columns
     .filter((column) => column !== "id")
-    .map((column) => `${column} = excluded.${column}`)
+    .map((column) => `${column} = EXCLUDED.${column}`)
     .join(", ");
-  database
-    .prepare(
-      `INSERT INTO ${table}(${columns.join(", ")}) VALUES(${placeholders})
-       ON CONFLICT(id) DO UPDATE SET ${updates}`,
-    )
-    .run(...(values as never[]));
+  await client.query(
+    `INSERT INTO ${table}(${columns.join(", ")}) VALUES(${placeholders})
+     ON CONFLICT(id) DO UPDATE SET ${updates}`,
+    values,
+  );
 }
 
-function deleteMissing(database: DatabaseSync, table: string, current: Map<string, string>, previous: Map<string, string>): void {
-  const statement = database.prepare(`DELETE FROM ${table} WHERE id = ?`);
+async function deleteMissing(
+  client: PoolClient,
+  table: string,
+  current: Map<string, string>,
+  previous: Map<string, string>,
+): Promise<void> {
   for (const id of previous.keys()) {
-    if (!current.has(id)) statement.run(id);
+    if (!current.has(id)) await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
   }
 }
 
-function persist(data: StoreData): void {
-  const database = getDb();
+async function persist(data: StoreData): Promise<void> {
   const next = rowsFrom(data);
-  withTransaction(database, () => {
+  const client = await pool().connect();
+  try {
+    await client.query("BEGIN");
     for (const project of data.projects) {
       if (persisted.projects.get(project.id) === next.projects.get(project.id)) continue;
-      upsert(
-        database,
+      await upsert(
+        client,
         "projects",
         ["id", "created_at", "updated_at", "payload"],
         [project.id, project.createdAt, project.updatedAt, next.projects.get(project.id)],
@@ -157,8 +142,8 @@ function persist(data: StoreData): void {
     }
     for (const document of data.documents) {
       if (persisted.documents.get(document.id) === next.documents.get(document.id)) continue;
-      upsert(
-        database,
+      await upsert(
+        client,
         "documents",
         ["id", "project_id", "kind", "uploaded_at", "updated_at", "payload"],
         [
@@ -173,8 +158,8 @@ function persist(data: StoreData): void {
     }
     for (const snapshot of data.snapshots) {
       if (persisted.snapshots.get(snapshot.id) === next.snapshots.get(snapshot.id)) continue;
-      upsert(
-        database,
+      await upsert(
+        client,
         "snapshots",
         ["id", "project_id", "created_at", "payload"],
         [snapshot.id, snapshot.projectId, snapshot.createdAt, next.snapshots.get(snapshot.id)],
@@ -182,8 +167,8 @@ function persist(data: StoreData): void {
     }
     for (const campaign of data.campaigns) {
       if (persisted.campaigns.get(campaign.id) === next.campaigns.get(campaign.id)) continue;
-      upsert(
-        database,
+      await upsert(
+        client,
         "campaigns",
         ["id", "project_id", "status", "created_at", "updated_at", "payload"],
         [
@@ -197,40 +182,52 @@ function persist(data: StoreData): void {
       );
     }
 
-    deleteMissing(database, "documents", next.documents, persisted.documents);
-    deleteMissing(database, "snapshots", next.snapshots, persisted.snapshots);
-    deleteMissing(database, "campaigns", next.campaigns, persisted.campaigns);
-    deleteMissing(database, "projects", next.projects, persisted.projects);
-  });
-  persisted = next;
+    await deleteMissing(client, "documents", next.documents, persisted.documents);
+    await deleteMissing(client, "snapshots", next.snapshots, persisted.snapshots);
+    await deleteMissing(client, "campaigns", next.campaigns, persisted.campaigns);
+    await deleteMissing(client, "projects", next.projects, persisted.projects);
+    await client.query("COMMIT");
+    persisted = next;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      /* preserve original error */
+    }
+    cache = null;
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
-/**
- * 读取内存中的全局数据仓库。
- *
- * 首次访问时从 SQLite 加载；迁移只执行一次。
- */
 export async function getStore(): Promise<StoreData> {
-  if (!cache) {
-    if (!db) getDb();
-    cache = loadFromDb();
-    persisted = rowsFrom(cache);
+  if (cache) return cache;
+  if (!loading) {
+    loading = (async () => {
+      const data = await loadFromDb();
+      cache = data;
+      persisted = rowsFrom(data);
+      return data;
+    })().finally(() => {
+      loading = null;
+    });
   }
-  return cache;
+  return loading;
 }
 
 /**
  * 串行修改并持久化全局数据仓库。
  *
- * 先执行修改，再按实体 diff 写入 SQLite；失败时清空内存缓存，确保下次
- * 从数据库重新加载而不是保留半写入状态。
+ * 先在内存副本上执行修改，再在一个 PostgreSQL 事务中写入；失败时清空
+ * 缓存，确保下一次从数据库重新加载。
  */
 export function mutateStore<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
     const data = await getStore();
     try {
       const result = await fn(data);
-      persist(data);
+      await persist(data);
       return result;
     } catch (error) {
       cache = null;
@@ -242,13 +239,11 @@ export function mutateStore<T>(fn: (data: StoreData) => T | Promise<T>): Promise
   return next;
 }
 
-/** 查找项目信息 */
 export async function findProject(projectId: string): Promise<Project | undefined> {
   const data = await getStore();
   return data.projects.find((p) => p.id === projectId);
 }
 
-/** 根据 projectID，查找项目里的所有文档 */
 export async function getProjectDocuments(projectId: string): Promise<StoredDocument[]> {
   const data = await getStore();
   return data.documents.filter((d) => d.projectId === projectId);
@@ -306,41 +301,34 @@ const defaultLlm: LlmSettings = {
 
 const defaultSettings: AppSettings = { llm: defaultLlm };
 
-/** Settings as stored on disk, without development .env overrides. */
-export function readStoredSettings(): AppSettings {
-  const database = getDb();
-  const row = database.prepare("SELECT payload FROM settings WHERE id = 1").get() as
-    | { payload?: string }
-    | undefined;
-  if (!row?.payload) return structuredClone(defaultSettings);
-  try {
-    const parsed = JSON.parse(row.payload) as Partial<AppSettings>;
-    return { llm: { ...defaultLlm, ...(parsed.llm ?? {}) } };
-  } catch {
-    return structuredClone(defaultSettings);
-  }
+/** Settings as stored in PostgreSQL, without development .env overrides. */
+export async function readStoredSettings(): Promise<AppSettings> {
+  const result = await pool().query<{ payload: Partial<AppSettings> }>(
+    "SELECT payload FROM settings WHERE id = 1",
+  );
+  const payload = result.rows[0]?.payload;
+  if (!payload) return structuredClone(defaultSettings);
+  return { llm: { ...defaultLlm, ...(payload.llm ?? {}) } };
 }
 
 /** Effective settings: stored values, overlaid by development .env when active. */
-export function readSettings(): AppSettings {
-  const stored = readStoredSettings();
+export async function readSettings(): Promise<AppSettings> {
+  const stored = await readStoredSettings();
   return { llm: applyEnvOverrides(stored.llm) };
 }
 
-export function writeSettings(settings: AppSettings): void {
-  const database = getDb();
-  withTransaction(database, () => {
-    database
-      .prepare(
-        "INSERT INTO settings(id, payload, updated_at) VALUES(1, ?, ?) " +
-        "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
-      )
-      .run(JSON.stringify(settings), new Date().toISOString());
-  });
+export async function writeSettings(settings: AppSettings): Promise<void> {
+  await pool().query(
+    `INSERT INTO settings(id, payload, updated_at) VALUES(1, $1, $2)
+     ON CONFLICT(id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+    [JSON.stringify(settings), nowIso()],
+  );
 }
 
-export function publicSettings(): Omit<LlmSettings, "apiKey"> & { hasApiKey: boolean; apiKeyHint: string } {
-  const { apiKey, ...rest } = readSettings().llm;
+export async function publicSettings(): Promise<
+  Omit<LlmSettings, "apiKey"> & { hasApiKey: boolean; apiKeyHint: string }
+> {
+  const { apiKey, ...rest } = (await readSettings()).llm;
   return {
     ...rest,
     hasApiKey: Boolean(apiKey),
@@ -348,57 +336,55 @@ export function publicSettings(): Omit<LlmSettings, "apiKey"> & { hasApiKey: boo
   };
 }
 
-export function isLlmConfigured(): boolean {
-  const llm = readSettings().llm;
+export async function isLlmConfigured(): Promise<boolean> {
+  const llm = (await readSettings()).llm;
   return Boolean(llm.baseUrl && llm.model && (llm.apiKey || llm.mock));
 }
 
 /** Read a cached requirement→design LLM batch result. */
-export function readCoverageCache(cacheKey: string): string | undefined {
-  const database = getDb();
-  const row = database
-    .prepare("SELECT payload FROM coverage_cache WHERE cache_key = ?")
-    .get(cacheKey) as { payload?: string } | undefined;
-  if (!row?.payload) return undefined;
-  database
-    .prepare("UPDATE coverage_cache SET last_used_at = ? WHERE cache_key = ?")
-    .run(nowIso(), cacheKey);
-  return row.payload;
+export async function readCoverageCache(cacheKey: string): Promise<string | undefined> {
+  const result = await pool().query<{ payload: unknown }>(
+    "SELECT payload FROM judgement_cache WHERE cache_key = $1",
+    [cacheKey],
+  );
+  const payload = result.rows[0]?.payload;
+  if (payload === undefined) return undefined;
+  await pool().query("UPDATE judgement_cache SET last_used_at = $1 WHERE cache_key = $2", [
+    nowIso(),
+    cacheKey,
+  ]);
+  return typeof payload === "string" ? payload : JSON.stringify(payload);
 }
 
 /** Store a successful requirement→design LLM batch result. */
-export function writeCoverageCache(
+export async function writeCoverageCache(
   cacheKey: string,
   payload: string,
   model: string,
   promptVersion: string,
-): void {
-  const database = getDb();
+): Promise<void> {
   const now = nowIso();
-  database
-    .prepare(
-      `INSERT INTO coverage_cache(cache_key, model, prompt_version, payload, created_at, last_used_at)
-       VALUES(?, ?, ?, ?, ?, ?)
-       ON CONFLICT(cache_key) DO UPDATE SET
-         payload = excluded.payload,
-         model = excluded.model,
-         prompt_version = excluded.prompt_version,
-         last_used_at = excluded.last_used_at`,
-    )
-    .run(cacheKey, model, promptVersion, payload, now, now);
+  await pool().query(
+    `INSERT INTO judgement_cache(cache_key, model, prompt_version, payload, created_at, last_used_at)
+     VALUES($1, $2, $3, $4, $5, $6)
+     ON CONFLICT(cache_key) DO UPDATE SET
+       payload = EXCLUDED.payload,
+       model = EXCLUDED.model,
+       prompt_version = EXCLUDED.prompt_version,
+       last_used_at = EXCLUDED.last_used_at`,
+    [cacheKey, model, promptVersion, payload, now, now],
+  );
 }
 
 /** Remove all cached evaluation batches. */
-export function clearCoverageCache(): number {
-  const database = getDb();
-  const result = database.prepare("DELETE FROM coverage_cache").run();
-  return Number(result.changes ?? 0);
+export async function clearCoverageCache(): Promise<number> {
+  const result = await pool().query("DELETE FROM judgement_cache");
+  return result.rowCount ?? 0;
 }
 
-/** Close the database; used by tests and graceful shutdown. */
-export function closeStore(): void {
-  db?.close();
-  db = null;
+/** Close the pool; used by tests and graceful shutdown. */
+export async function closeStore(): Promise<void> {
   cache = null;
   persisted = emptyRows();
+  await closePostgres();
 }

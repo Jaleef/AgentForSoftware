@@ -18,10 +18,10 @@ import { getEnvConfigInfo, isEnvActive } from "../config/env.js";
 
 export const settingsRouter = Router();
 
-function response() {
+async function response() {
   return {
-    settings: publicSettings(),
-    configured: isLlmConfigured(),
+    settings: await publicSettings(),
+    configured: await isLlmConfigured(),
     meta: getEnvConfigInfo(),
   };
 }
@@ -46,8 +46,8 @@ function sanitize(input: Partial<LlmSettings>, base: LlmSettings): LlmSettings {
 }
 
 // 前端入口：设置页加载当前配置（SettingsPage.tsx:51）
-settingsRouter.get("/settings", (_req, res) => {
-  res.json(response());
+settingsRouter.get("/settings", async (_req, res) => {
+  res.json(await response());
 });
 
 /**
@@ -57,7 +57,7 @@ settingsRouter.get("/settings", (_req, res) => {
  *
  * 前端入口：设置页「保存配置」按钮（SettingsPage.tsx:102）
  */
-settingsRouter.put("/settings", (req, res) => {
+settingsRouter.put("/settings", async (req, res) => {
   if (isEnvActive()) {
     res.status(409).json({
       error:
@@ -66,7 +66,7 @@ settingsRouter.put("/settings", (req, res) => {
     });
     return;
   }
-  const current = readStoredSettings();
+  const current = await readStoredSettings();
   const incoming = (req.body?.llm ?? {}) as Partial<LlmSettings>;
   const clearKey = Boolean(req.body?.clearApiKey);
   const next = sanitize(incoming, current.llm);
@@ -80,8 +80,8 @@ settingsRouter.put("/settings", (req, res) => {
     res.status(400).json({ error: "Base URL 必须以 http:// 或 https:// 开头" });
     return;
   }
-  writeSettings({ llm: next });
-  res.json(response());
+  await writeSettings({ llm: next });
+  res.json(await response());
 });
 
 // 前端入口：设置页「测试连接」按钮（SettingsPage.tsx:119）
@@ -100,9 +100,9 @@ settingsRouter.post("/settings/test", async (req, res) => {
   let merged: LlmSettings;
   if (envActive) {
     // In development the effective config comes from .env, ignore page form values.
-    merged = readSettings().llm;
+    merged = (await readSettings()).llm;
   } else {
-    const current = readStoredSettings().llm;
+    const current = (await readStoredSettings()).llm;
     merged = sanitize(incoming, current);
     if (!incoming.apiKey) merged.apiKey = current.apiKey;
   }

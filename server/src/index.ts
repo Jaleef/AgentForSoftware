@@ -30,15 +30,15 @@ app.use(cors({ origin: true }));
 app.use(express.json({ limit: "4mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
-app.get("/api/health", (_req, res) => {
-  const settings = readSettings().llm;
+app.get("/api/health", async (_req, res) => {
+  const settings = (await readSettings()).llm;
   const env = getEnvConfigInfo();
   res.json({
     ok: true,
     service: "consistency-eval",
     version: "1.0.0",
     time: new Date().toISOString(),
-    llmConfigured: isLlmConfigured(),
+    llmConfigured: await isLlmConfigured(),
     llmMock: settings.mock,
     environment: env.environment,
     configSource: env.configSource,

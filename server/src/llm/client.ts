@@ -8,7 +8,6 @@
 
 import OpenAI from "openai";
 import type { LlmSettings } from "../types.js";
-import { readSettings } from "../store.js";
 import { safeJsonParse } from "../util/text.js";
 
 export class LlmError extends Error {
@@ -69,8 +68,8 @@ export class LlmClient {
   private promptTokens = 0;
   private completionTokens = 0;
 
-  constructor(settings?: LlmSettings) {
-    this.settings = settings ?? readSettings().llm;
+  constructor(settings: LlmSettings) {
+    this.settings = settings;
   }
 
   get calls(): number {

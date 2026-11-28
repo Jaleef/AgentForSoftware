@@ -181,7 +181,7 @@ documentsRouter.post("/projects/:projectId/documents/:docId/enrich", async (req,
     res.status(404).json({ error: "文档不存在" });
     return;
   }
-  const settings = readSettings().llm;
+  const settings = (await readSettings()).llm;
   if (!settings.apiKey || settings.mock) {
     res.status(400).json({ error: "未配置可用的 LLM，无法执行总结/分类" });
     return;

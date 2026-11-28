@@ -771,7 +771,7 @@ export async function runEvaluation(
           );
           let cacheHit = false;
           try {
-            const cached = readCoverageCache(cacheKey);
+            const cached = await readCoverageCache(cacheKey);
             if (cached !== undefined) {
               for (const item of normalizeItems(JSON.parse(cached))) {
                 const code = item.requirementCode ?? item.code;
@@ -801,7 +801,7 @@ export async function runEvaluation(
                 if (code) judged.set(code, item);
               }
               try {
-                writeCoverageCache(cacheKey, JSON.stringify(items), client.model, REQ_PROMPT_VERSION);
+                await writeCoverageCache(cacheKey, JSON.stringify(items), client.model, REQ_PROMPT_VERSION);
               } catch {
                 /* cache is best-effort */
               }

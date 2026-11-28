@@ -54,7 +54,7 @@ export async function startCampaignRun(campaignId: string, projectId: string): P
       .filter((s) => s.projectId === projectId && s.status === "ready")
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 
-    const settings = readSettings().llm;
+    const settings = (await readSettings()).llm;
     let useLlm = !settings.mock && Boolean(settings.apiKey && settings.baseUrl && settings.model);
     client = useLlm ? new LlmClient(settings) : undefined;
     let preflightWarning = "";
