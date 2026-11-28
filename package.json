@@ -13,6 +13,7 @@
     "test": "vitest run",
     "deadcode": "knip --no-progress",
     "db:check": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/db-check.ts",
+    "db:schema": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/db-schema.ts",
     "smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/smoke.ts",
     "retrieval:smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/hybrid-smoke.ts",
     "store:smoke": "node server/node_modules/tsx/dist/cli.mjs server/src/tools/store-smoke.ts",
