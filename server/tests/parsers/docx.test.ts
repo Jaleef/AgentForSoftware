@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseDocxBuffer } from "../parsers/docx.js";
-import { parseRequirements } from "../parsers/requirements.js";
-import { parseDesign } from "../parsers/design.js";
-import { generateHeuristicTaxonomy } from "../llm/taxonomy.js";
+import { parseDocxBuffer } from "../../src/parsers/docx.js";
+import { parseRequirements } from "../../src/parsers/requirements.js";
+import { parseDesign } from "../../src/parsers/design.js";
+import { generateHeuristicTaxonomy } from "../../src/llm/taxonomy.js";
 
 const root = process.cwd();
 const reqPath = resolve(root, "文档例子", "DT软件需求说明(V2.7.3).docx");

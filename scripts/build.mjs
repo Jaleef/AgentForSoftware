@@ -27,7 +27,7 @@ function run(name, script, args, cwd) {
 try {
   await run("web tsc", webTsc, ["--noEmit", "-p", "tsconfig.json"], resolve(root, "web"));
   await run("web vite", viteCli, ["build"], resolve(root, "web"));
-  await run("server tsc", serverTsc, ["-p", "tsconfig.json"], resolve(root, "server"));
+  await run("server tsc", serverTsc, ["-p", "tsconfig.build.json"], resolve(root, "server"));
   console.log("\x1b[32m[build]\x1b[0m 构建完成：web/dist + server/dist");
 } catch (error) {
   console.error(`\x1b[31m[build]\x1b[0m ${error.message}`);

@@ -16,7 +16,7 @@ function run(name, script, args, cwd) {
 }
 
 try {
-  await run("server", serverTsc, ["-p", "tsconfig.json", "--noEmit"], resolve(root, "server"));
+  await run("server", serverTsc, ["-p", "tsconfig.test.json", "--noEmit"], resolve(root, "server"));
   await run("web", webTsc, ["--noEmit", "-p", "tsconfig.json"], resolve(root, "web"));
   console.log("\x1b[32m[typecheck]\x1b[0m 全部通过");
 } catch (error) {
