@@ -23,6 +23,83 @@ export interface CoverageBuildResult {
   designCoverageRatio: number;
 }
 
+/** 将需求级 Coverage 聚合为 CampaignSummary。 */
+export function buildCampaignSummary(
+  result: CoverageBuildResult,
+): import("../types.js").CampaignSummary {
+  const coverages = result.requirementCoverages;
+  const total = coverages.length || 1;
+  const requirementCoverage =
+    Math.round(
+      (coverages.reduce((sum, item) => sum + item.coverageRatio, 0) / total) * 1000,
+    ) / 1000;
+  const designCoverage = result.designCoverageRatio;
+  const requirementScore = requirementCoverage * 100;
+  const designScore = designCoverage * 100;
+  const score = Math.round(((requirementScore + designScore) / 2) * 10) / 10;
+  const counts = {
+    total: coverages.length,
+    satisfied: coverages.filter((item) => item.status === "satisfied").length,
+    partial: coverages.filter((item) => item.status === "partial").length,
+    missing: coverages.filter((item) => item.status === "missing").length,
+    mismatch: coverages.filter((item) => item.status === "mismatch").length,
+    divergent: coverages.filter((item) => item.status === "divergent").length,
+  };
+  const bucket = (key: string, list: Coverage[]) => {
+    const totalItems = list.length;
+    const covered = list.filter((item) => item.status === "satisfied").length;
+    const partial = list.filter((item) => item.status === "partial").length;
+    const missing = list.filter((item) => item.status === "missing").length;
+    const other = totalItems - covered - partial - missing;
+    const bucketScore =
+      totalItems === 0
+        ? 0
+        : Math.round(
+            (list.reduce((sum, item) => sum + item.coverageRatio, 0) / totalItems) * 1000,
+          ) / 10;
+    return {
+      key,
+      total: totalItems,
+      satisfied: covered,
+      partial,
+      missing,
+      other,
+      score: bucketScore,
+    };
+  };
+  const subsystems = [...new Set(coverages.map((item) => item.sourceSubsystem))];
+  const types = [...new Set(coverages.map((item) => item.sourceType))];
+  return {
+    score,
+    requirementCoverage,
+    designCoverage,
+    designCovered: result.designCovered,
+    designTotal: result.designTotal,
+    counts,
+    gate:
+      counts.mismatch > 0
+        ? "fail"
+        : counts.missing > 0 || counts.partial > 0
+          ? "warn"
+          : "pass",
+    bySubsystem: subsystems.map((subsystem) =>
+      bucket(subsystem, coverages.filter((item) => item.sourceSubsystem === subsystem)),
+    ),
+    byType: types.map((type) =>
+      bucket(`需求·${type}`, coverages.filter((item) => item.sourceType === type)),
+    ),
+    byLevel: {
+      requirement_design: { total: coverages.length, score: requirementScore },
+      design_code: { total: 0, score: 0 },
+    },
+    findings: {
+      p0: coverages.filter((item) => item.severity === "P0").length,
+      p1: coverages.filter((item) => item.severity === "P1").length,
+      p2: coverages.filter((item) => item.severity === "P2").length,
+    },
+  };
+}
+
 function atomStatus(links: AtomicLink[]): AtomCoverage["status"] {
   if (links.some((link) => link.status === "conflicting")) return "conflicting";
   if (links.some((link) => link.status === "covered")) return "covered";

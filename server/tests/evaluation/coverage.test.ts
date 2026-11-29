@@ -5,7 +5,7 @@ import type {
   Requirement,
   RequirementAtom,
 } from "../../src/domain/types.js";
-import { buildCoverages } from "../../src/evaluation/coverage.js";
+import { buildCampaignSummary, buildCoverages } from "../../src/evaluation/coverage.js";
 
 function requirement(): Requirement {
   return {
@@ -122,6 +122,14 @@ describe("coverage aggregation", () => {
     expect(coverage.atomCoverages[1].coveredBy).toEqual(["SDD-2"]);
     expect(result.designCovered).toBe(2);
     expect(result.designCoverageRatio).toBe(1);
+
+    const summary = buildCampaignSummary(result);
+    expect(summary.counts.partial).toBe(1);
+    expect(summary.counts.missing).toBe(0);
+    expect(summary.requirementCoverage).toBe(0.75);
+    expect(summary.designCoverage).toBe(1);
+    expect(summary.score).toBe(87.5);
+    expect(summary.gate).toBe("warn");
   });
 
   it("marks conflicts as mismatch with P0", () => {
