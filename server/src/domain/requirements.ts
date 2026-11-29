@@ -105,14 +105,4 @@ export function assignRequirementCodes(requirements: Requirement[]): Requirement
   return requirements;
 }
 
-/** 为规则候选生成 Requirement（不调用 LLM）。 */
-export function buildFallbackRequirements(
-  points: RequirementPoint[],
-  context: Pick<RequirementContext, "projectId" | "documentId">,
-): Requirement[] {
-  return assignRequirementCodes(
-    points
-      .filter((point) => point.judged && point.accepted)
-      .map((point) => requirementFromPoint(point, context)),
-  );
-}
+
