@@ -6,7 +6,8 @@
     "server/src/evaluation/hybrid.ts",
     "server/src/evaluation/obligations.ts",
     "server/src/evaluation/rerank.ts",
-    "server/src/evaluation/retrieval.ts"
+    "server/src/evaluation/retrieval.ts",
+    "server/src/evaluation/summary.ts"
   ],
   "rules": {
     "files": "error",

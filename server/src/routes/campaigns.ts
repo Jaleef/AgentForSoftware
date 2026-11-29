@@ -9,13 +9,18 @@ import type { Campaign, RelationLevel } from "../types.js";
 import { getStore, mutateStore } from "../store.js";
 import { newId, nowIso } from "../util/id.js";
 import { startCampaignRun, cancelCampaignRun } from "../evaluation/runner.js";
-import { computeSummary } from "../evaluation/summary.js";
 import { campaignCsv, campaignMarkdown, reportFileName } from "../services/report.js";
-import { latestDoc, latestSnapshot, projectCampaigns } from "../services/projects.js";
+import { latestDoc, projectCampaigns } from "../services/projects.js";
+import {
+  listDesignUnits,
+  listRequirementAtoms,
+  listRequirements,
+} from "../storage/contentRepository.js";
+import { getPostgresPool } from "../storage/postgres.js";
 
 export const campaignsRouter = Router();
 
-const LEVELS: RelationLevel[] = ["requirement_design", "design_code"];
+const LEVELS: RelationLevel[] = ["requirement_design"];
 
 /**
  * 创建评价任务。
@@ -36,47 +41,27 @@ campaignsRouter.post("/projects/:projectId/campaigns", async (req, res) => {
     res.status(409).json({ error: "已有评价任务正在运行，请等待完成或先取消。" });
     return;
   }
-  const srs = latestDoc(data, projectId, "srs");
-  const sdd = latestDoc(data, projectId, "sdd");
-  const snapshot = latestSnapshot(data, projectId);
-
+  const [requirements, atoms, designs] = await Promise.all([
+    listRequirements(getPostgresPool(), projectId),
+    listRequirementAtoms(getPostgresPool(), projectId),
+    listDesignUnits(getPostgresPool(), projectId),
+  ]);
   const requested = Array.isArray(req.body?.levels)
     ? (req.body.levels as string[]).filter((l): l is RelationLevel => LEVELS.includes(l as RelationLevel))
     : [];
-  let levels: RelationLevel[] = [...new Set(requested)];
-  if (!levels.length) {
-    levels = [];
-    if (srs && sdd && srs.requirements.length && sdd.designUnits.length) levels.push("requirement_design");
-    if (sdd && snapshot && sdd.designUnits.length) levels.push("design_code");
-  }
-  if (!levels.length) {
-    res.status(400).json({ error: "缺少可评价的文档：请先上传需求文档、设计文档，并登记代码快照。" });
+  const levels: RelationLevel[] = requested.length ? [...new Set(requested)] : ["requirement_design"];
+  if (!requirements.length || !atoms.length) {
+    res.status(400).json({ error: "需求→设计评价需要已整理的需求单元和原子需求。" });
     return;
   }
-  if (levels.includes("requirement_design")) {
-    if (!srs || !srs.requirements.length) {
-      res.status(400).json({ error: "需求→设计评价需要已解析的需求文档。" });
-      return;
-    }
-    if (!sdd || !sdd.designUnits.length) {
-      res.status(400).json({ error: "需求→设计评价需要已解析的设计文档。" });
-      return;
-    }
-  }
-  if (levels.includes("design_code")) {
-    if (!sdd || !sdd.designUnits.length) {
-      res.status(400).json({ error: "设计→代码评价需要已解析的设计文档。" });
-      return;
-    }
-    if (!snapshot) {
-      res.status(400).json({ error: "设计→代码评价需要先登记代码快照。" });
-      return;
-    }
+  if (!designs.length) {
+    res.status(400).json({ error: "需求→设计评价需要已整理的设计单元。" });
+    return;
   }
 
   const knownSubsystems = new Set<string>([
-    ...(srs?.requirements.map((r) => r.subsystem) ?? []),
-    ...(sdd?.designUnits.map((d) => d.subsystem) ?? []),
+    ...requirements.map((r) => r.subsystem),
+    ...designs.map((d) => d.subsystem),
   ]);
   const subsystems = Array.isArray(req.body?.subsystems)
     ? (req.body.subsystems as unknown[]).filter((s): s is string => typeof s === "string" && knownSubsystems.has(s))
@@ -105,8 +90,10 @@ campaignsRouter.post("/projects/:projectId/campaigns", async (req, res) => {
     progress: { done: 0, total: 1, message: "任务已排队" },
     provider: "pending",
     model: "",
-    method: "heuristic",
+    method: "llm",
     relations: [],
+    coverages: [],
+    atomicLinks: [],
     createdAt: nowIso(),
   };
 
@@ -126,6 +113,8 @@ campaignsRouter.get("/projects/:projectId/campaigns", async (req, res) => {
   const campaigns = projectCampaigns(data, req.params.projectId).map((campaign) => ({
     ...campaign,
     relations: [],
+    coverages: [],
+    atomicLinks: [],
   }));
   res.json({ campaigns });
 });
@@ -145,11 +134,13 @@ campaignsRouter.get("/projects/:projectId/campaigns/:campaignId", async (req, re
     return;
   }
   if (req.query.statusOnly === "1") {
-    const { relations, ...rest } = campaign;
+    const { relations, coverages, atomicLinks, ...rest } = campaign;
     res.json({
       campaign: {
         ...rest,
         relations: [],
+        coverages: [],
+        atomicLinks: [],
       },
     });
     return;
@@ -173,37 +164,27 @@ campaignsRouter.post("/projects/:projectId/campaigns/:campaignId/cancel", async 
   res.json({ ok: true });
 });
 
-// 前端入口：评价页「确认判定/驳回」按钮（EvaluationPage.tsx:151）
-campaignsRouter.patch("/projects/:projectId/campaigns/:campaignId/relations/:relationId", async (req, res) => {
+// 前端入口：评价页「确认判定/驳回」按钮
+campaignsRouter.patch("/projects/:projectId/campaigns/:campaignId/coverages/:coverageId", async (req, res) => {
   const reviewStatus = req.body?.reviewStatus;
   if (!["pending", "accepted", "rejected"].includes(reviewStatus)) {
     res.status(400).json({ error: "reviewStatus 必须为 pending / accepted / rejected" });
     return;
   }
   const note = req.body?.reviewNote !== undefined ? String(req.body.reviewNote).slice(0, 500) : undefined;
-  const data = await getStore();
-  const srs = latestDoc(data, req.params.projectId, "srs");
-  const sdd = latestDoc(data, req.params.projectId, "sdd");
   const result = await mutateStore((store) => {
     const campaign = store.campaigns.find(
       (c) => c.id === req.params.campaignId && c.projectId === req.params.projectId,
     );
     if (!campaign) return undefined;
-    const relation = campaign.relations.find((r) => r.id === req.params.relationId);
-    if (!relation) return undefined;
-    relation.reviewStatus = reviewStatus;
-    if (note !== undefined) relation.reviewNote = note;
-    const valid = campaign.relations.filter((r) => r.reviewStatus !== "rejected");
-    const subsystemSet = new Set(campaign.subsystems ?? []);
-    const requirements = (srs?.requirements ?? []).filter(
-      (r) => !subsystemSet.size || subsystemSet.has(r.subsystem),
-    );
-    const designs = (sdd?.designUnits ?? []).filter((d) => !subsystemSet.size || subsystemSet.has(d.subsystem));
-    campaign.summary = computeSummary(valid, designs, requirements.length);
-    return { relation, summary: campaign.summary };
+    const coverage = campaign.coverages?.find((item) => item.id === req.params.coverageId);
+    if (!coverage) return undefined;
+    coverage.reviewStatus = reviewStatus;
+    if (note !== undefined) coverage.reviewNote = note;
+    return { coverage, summary: campaign.summary };
   });
   if (!result) {
-    res.status(404).json({ error: "关系条目不存在" });
+    res.status(404).json({ error: "覆盖条目不存在" });
     return;
   }
   res.json(result);
