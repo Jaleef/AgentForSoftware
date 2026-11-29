@@ -13,6 +13,8 @@ import { parseDesign, extractDesignPoints } from "../parsers/design.js";
 import { LlmClient } from "../llm/client.js";
 import { runRequirementAgent } from "../llm/requirements.js";
 import { runDesignAgent } from "../llm/design.js";
+import { syncDesignContent, syncRequirementContent } from "./contentSync.js";
+import { getPostgresPool } from "../storage/postgres.js";
 import {
   ensureProjectDir,
   getStore,
@@ -213,6 +215,14 @@ async function runEnrichmentInternal(docId: string): Promise<void> {
         client,
         concurrency,
       );
+      await syncRequirementContent(
+        getPostgresPool(),
+        doc.projectId,
+        doc.id,
+        result.points,
+        result.units,
+        client,
+      );
       await mutateStore((data) => {
         const target = data.documents.find((d) => d.id === docId);
         if (!target) return;
@@ -268,6 +278,13 @@ async function runEnrichmentInternal(docId: string): Promise<void> {
       structuredClone(points),
       client,
       concurrency,
+    );
+    await syncDesignContent(
+      getPostgresPool(),
+      doc.projectId,
+      doc.id,
+      result.points,
+      result.units,
     );
     await mutateStore((data) => {
       const target = data.documents.find((d) => d.id === docId);

@@ -424,6 +424,39 @@ export async function listRequirements(pool: Pool, projectId: string): Promise<R
   return result.rows.map((row) => rowToRequirement(row as Record<string, unknown>));
 }
 
+/**
+ * 替换某文档的需求集合。
+ *
+ * 调用方传入完整集合（通常包含本次生成 + 手工需求）；先删后写，
+ * 避免旧生成结果残留。原子通过外键级联删除。
+ */
+export async function replaceDocumentRequirements(
+  pool: Pool,
+  projectId: string,
+  documentId: string,
+  requirements: Requirement[],
+): Promise<void> {
+  await pool.query(
+    "DELETE FROM requirement_units WHERE project_id = $1 AND document_id = $2",
+    [projectId, documentId],
+  );
+  await saveRequirements(pool, requirements);
+}
+
+/** 替换某文档的设计单元集合。 */
+export async function replaceDocumentDesignUnits(
+  pool: Pool,
+  projectId: string,
+  documentId: string,
+  units: DesignUnit[],
+): Promise<void> {
+  await pool.query(
+    "DELETE FROM design_units WHERE project_id = $1 AND document_id = $2",
+    [projectId, documentId],
+  );
+  await saveDesignUnits(pool, units);
+}
+
 export async function getRequirement(
   pool: Pool,
   projectId: string,
