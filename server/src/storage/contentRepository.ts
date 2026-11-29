@@ -415,6 +415,31 @@ export async function listDesignUnits(pool: Pool, projectId: string): Promise<De
   return result.rows.map((row) => rowToDesign(row as Record<string, unknown>));
 }
 
+/**
+ * 使用 pgvector 做设计单元余弦召回。
+ *
+ * `<=>` 返回 cosine distance，按升序取最近邻。只返回已写入向量的设计，
+ * 不做内存余弦回退。
+ */
+export async function searchDesignIdsByVector(
+  pool: Pool,
+  projectId: string,
+  embedding: number[],
+  limit: number,
+): Promise<string[]> {
+  const vector = toVector(embedding);
+  if (!vector) throw new Error("查询向量不能为空。");
+  const result = await pool.query<{ id: string }>(
+    `SELECT id
+     FROM design_units
+     WHERE project_id = $1 AND embedding IS NOT NULL
+     ORDER BY embedding <=> $2::vector
+     LIMIT $3`,
+    [projectId, vector, Math.max(1, Math.min(limit, 100))],
+  );
+  return result.rows.map((row) => row.id);
+}
+
 export async function listAtomicLinks(pool: Pool, campaignId: string): Promise<AtomicLink[]> {
   const result = await pool.query(
     "SELECT * FROM atomic_links WHERE campaign_id = $1 ORDER BY created_at, id",

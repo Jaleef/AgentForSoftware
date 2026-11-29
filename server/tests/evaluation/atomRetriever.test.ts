@@ -63,7 +63,7 @@ function atom(): RequirementAtom {
 }
 
 describe("atom retriever", () => {
-  it("retrieves top four candidates from BM25 and dense ranks", () => {
+  it("retrieves top four candidates from BM25 and dense ranks", async () => {
     const units = [
       design("1", "登录接口", [1, 0]),
       design("2", "登录页面", [0.9, 0.1]),
@@ -72,8 +72,12 @@ describe("atom retriever", () => {
       design("5", "数据导出", [0, 1]),
       design("6", "日志查询", [0, 1]),
     ];
-    const retriever = buildAtomRetriever(units, { finalLimit: 4 });
-    const candidates = retriever.rankAtom(atom(), "用户登录");
+    const retriever = buildAtomRetriever(
+      units,
+      { finalLimit: 4 },
+      async () => ["1", "2", "3", "4", "5"],
+    );
+    const candidates = await retriever.rankAtom(atom(), "用户登录");
     expect(candidates).toHaveLength(4);
     expect(candidates.map((candidate) => candidate.design.name)).toContain("登录接口");
     expect(candidates[0].rrfScore).toBeGreaterThan(0);
@@ -89,13 +93,17 @@ describe("atom retriever", () => {
 
   it("fails when a design unit has no embedding", () => {
     const units = [design("1", "登录接口", [1, 0]), design("2", "无向量", [])];
-    expect(() => buildAtomRetriever(units)).toThrow(AtomRetrievalError);
+    expect(() => buildAtomRetriever(units, {}, async () => [])).toThrow(AtomRetrievalError);
   });
 
-  it("fails when the atom has no embedding", () => {
-    const retriever = buildAtomRetriever([design("1", "登录接口", [1, 0])]);
-    expect(() => retriever.rankAtom({ ...atom(), embedding: undefined }, "用户登录")).toThrow(
-      "缺少 embedding",
+  it("fails when the atom has no embedding", async () => {
+    const retriever = buildAtomRetriever(
+      [design("1", "登录接口", [1, 0])],
+      {},
+      async () => ["1"],
     );
+    await expect(
+      retriever.rankAtom({ ...atom(), embedding: undefined }, "用户登录"),
+    ).rejects.toThrow("缺少 embedding");
   });
 });
