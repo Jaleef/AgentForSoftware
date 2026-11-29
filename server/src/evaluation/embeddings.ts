@@ -26,8 +26,9 @@ export function embeddingConfig(): EmbeddingConfig | undefined {
   const model = (process.env.EMBEDDING_MODEL ?? "").trim();
   if (!model) return undefined;
   const baseUrl = (process.env.EMBEDDING_BASE_URL ?? process.env.LLM_BASE_URL ?? "").trim();
-  const apiKey = (process.env.EMBEDDING_API_KEY ?? process.env.LLM_API_KEY ?? "").trim();
-  if (!baseUrl || !apiKey) return undefined;
+  const apiKey = (process.env.EMBEDDING_API_KEY ?? "").trim();
+  // 本地/内网 OpenAI 兼容 embedding 服务通常不需要 Key；只有 Base URL 是必填。
+  if (!baseUrl) return undefined;
   const batchSize = Math.max(1, Math.min(128, Number(process.env.EMBEDDING_BATCH_SIZE ?? 32) || 32));
   const timeoutMs = Math.max(5000, Number(process.env.EMBEDDING_TIMEOUT_MS ?? 60000) || 60000);
   return { baseUrl, apiKey, model, batchSize, timeoutMs };
@@ -90,7 +91,7 @@ async function requestBatch(config: EmbeddingConfig, batch: string[]): Promise<n
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.apiKey}`,
+        ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
       },
       body: JSON.stringify({ model: config.model, input: batch }),
       signal: controller.signal,

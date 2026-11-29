@@ -168,7 +168,8 @@ export async function generateRequirementUnits(
   const warnings: string[] = [];
   if (!accepted.length) return { units: [], warnings, usedLlm: false };
 
-  const batches = chunks(accepted, 6);
+  // 2 个需求一批：当前模型实际输出上限会截断更大的 obligations JSON。
+  const batches = chunks(accepted, 2);
   const generated = new Map<string, GeneratedFields>();
   let usedLlm = false;
   let done = 0;
@@ -195,7 +196,7 @@ export async function generateRequirementUnits(
             content: `需求类型枚举：${REQUIREMENT_TYPES.join("、")}\n待转换需求点：\n${JSON.stringify(payload, null, 2)}`,
           },
         ],
-        { temperature: 0.1, maxTokens: 4096 },
+        { temperature: 0.1, maxTokens: 8192 },
       );
       const items = normalizeItems<GeneratedFields>(response);
       for (const item of items) {
