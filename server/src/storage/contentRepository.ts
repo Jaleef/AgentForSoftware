@@ -329,29 +329,85 @@ export async function saveDesignUnits(pool: Pool, units: DesignUnit[]): Promise<
   });
 }
 
+/**
+ * 校验并去重待写入的原子链接。
+ *
+ * campaignId/projectId 必须一致；同一 atom/design 只保留第一条，避免 LLM
+ * 重复输出导致唯一键冲突。
+ */
+export function normalizeAtomicLinks(
+  links: AtomicLink[],
+  campaignId: string,
+  projectId: string,
+): AtomicLink[] {
+  const seen = new Set<string>();
+  const result: AtomicLink[] = [];
+  for (const link of links) {
+    if (link.campaignId !== campaignId || link.projectId !== projectId) {
+      throw new Error("AtomicLink 的 campaignId/projectId 与当前评价任务不一致。");
+    }
+    if (!link.atomId || !link.designId || !link.requirementId) {
+      throw new Error("AtomicLink 缺少 atomId/designId/requirementId。");
+    }
+    const pair = `${link.atomId}|${link.designId}`;
+    if (seen.has(pair)) continue;
+    seen.add(pair);
+    result.push({
+      ...link,
+      confidence: Math.max(0, Math.min(1, link.confidence)),
+      evidence: String(link.evidence ?? "").slice(0, 500),
+    });
+  }
+  return result;
+}
+
+async function insertAtomicLinks(client: PoolClient, links: AtomicLink[]): Promise<void> {
+  for (const link of links) {
+    await client.query(
+      `INSERT INTO atomic_links(
+        id, campaign_id, project_id, atom_id, requirement_id, design_id,
+        status, confidence, evidence, method, created_at
+      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      ON CONFLICT(campaign_id, atom_id, design_id) DO UPDATE SET
+        status = EXCLUDED.status,
+        confidence = EXCLUDED.confidence,
+        evidence = EXCLUDED.evidence,
+        method = EXCLUDED.method`,
+      [
+        link.id, link.campaignId, link.projectId, link.atomId, link.requirementId,
+        link.designId, link.status, link.confidence, link.evidence, link.method,
+        link.createdAt,
+      ],
+    );
+  }
+}
+
 /** 批量 upsert 原子-设计链接。 */
 export async function saveAtomicLinks(pool: Pool, links: AtomicLink[]): Promise<void> {
   if (!links.length) return;
+  await inTransaction(pool, (client) => insertAtomicLinks(client, links));
+}
+
+/**
+ * 用本次评价结果替换 campaign 的链接。
+ *
+ * delete + insert 在同一事务中；失败回滚，不留下半套链接。
+ */
+export async function replaceAtomicLinks(
+  pool: Pool,
+  campaignId: string,
+  projectId: string,
+  links: AtomicLink[],
+): Promise<AtomicLink[]> {
+  const normalized = normalizeAtomicLinks(links, campaignId, projectId);
   await inTransaction(pool, async (client) => {
-    for (const link of links) {
-      await client.query(
-        `INSERT INTO atomic_links(
-          id, campaign_id, project_id, atom_id, requirement_id, design_id,
-          status, confidence, evidence, method, created_at
-        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-        ON CONFLICT(campaign_id, atom_id, design_id) DO UPDATE SET
-          status = EXCLUDED.status,
-          confidence = EXCLUDED.confidence,
-          evidence = EXCLUDED.evidence,
-          method = EXCLUDED.method`,
-        [
-          link.id, link.campaignId, link.projectId, link.atomId, link.requirementId,
-          link.designId, link.status, link.confidence, link.evidence, link.method,
-          link.createdAt,
-        ],
-      );
-    }
+    await client.query("DELETE FROM atomic_links WHERE campaign_id = $1 AND project_id = $2", [
+      campaignId,
+      projectId,
+    ]);
+    await insertAtomicLinks(client, normalized);
   });
+  return normalized;
 }
 
 export async function listRequirements(pool: Pool, projectId: string): Promise<Requirement[]> {
