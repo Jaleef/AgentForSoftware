@@ -368,6 +368,37 @@ export async function listRequirements(pool: Pool, projectId: string): Promise<R
   return result.rows.map((row) => rowToRequirement(row as Record<string, unknown>));
 }
 
+export async function getRequirement(
+  pool: Pool,
+  projectId: string,
+  requirementId: string,
+): Promise<Requirement | undefined> {
+  const result = await pool.query(
+    `SELECT r.*, COALESCE(array_agg(a.id ORDER BY a.ordinal) FILTER (WHERE a.id IS NOT NULL), '{}') AS atom_ids,
+            COUNT(a.id)::int AS atom_count
+     FROM requirement_units r
+     LEFT JOIN requirement_atoms a ON a.requirement_id = r.id
+     WHERE r.project_id = $1 AND r.id = $2
+     GROUP BY r.id`,
+    [projectId, requirementId],
+  );
+  const row = result.rows[0];
+  return row ? rowToRequirement(row as Record<string, unknown>) : undefined;
+}
+
+export async function getDesignUnit(
+  pool: Pool,
+  projectId: string,
+  designId: string,
+): Promise<DesignUnit | undefined> {
+  const result = await pool.query(
+    "SELECT * FROM design_units WHERE project_id = $1 AND id = $2",
+    [projectId, designId],
+  );
+  const row = result.rows[0];
+  return row ? rowToDesign(row as Record<string, unknown>) : undefined;
+}
+
 export async function listRequirementAtoms(pool: Pool, projectId: string): Promise<RequirementAtom[]> {
   const result = await pool.query(
     "SELECT * FROM requirement_atoms WHERE project_id = $1 ORDER BY requirement_id, ordinal",

@@ -8,8 +8,7 @@ import { Router } from "express";
 import multer from "multer";
 import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { DocumentKind, RequirementType } from "../types.js";
-import { REQUIREMENT_TYPES } from "../types.js";
+import type { DocumentKind } from "../types.js";
 import {
   decodeFilename,
   documentSummary,
@@ -19,9 +18,12 @@ import {
   saveParsedDocument,
 } from "../services/documents.js";
 import { getStore, mutateStore, projectDir, readSettings } from "../store.js";
-import { nowIso } from "../util/id.js";
-import { addManualRequirement, deleteRequirementUnit } from "../services/requirements.js";
-import { addManualDesignUnit, deleteDesignUnit } from "../services/design.js";
+import {
+  listDesignUnits,
+  listRequirementAtoms,
+  listRequirements,
+} from "../storage/contentRepository.js";
+import { getPostgresPool } from "../storage/postgres.js";
 
 export const documentsRouter = Router();
 
@@ -114,7 +116,34 @@ documentsRouter.get("/projects/:projectId/documents/:kind", async (req, res) => 
     res.status(404).json({ error: kind === "srs" ? "尚未上传需求文档" : "尚未上传设计文档" });
     return;
   }
-  res.json({ document: doc });
+  const document = {
+    id: doc.id,
+    projectId: doc.projectId,
+    kind: doc.kind,
+    filename: doc.filename,
+    originalName: doc.originalName,
+    size: doc.size,
+    sha256: doc.sha256,
+    version: doc.version,
+    uploadedAt: doc.uploadedAt,
+    updatedAt: doc.updatedAt,
+    status: doc.status,
+    useLlm: doc.useLlm,
+    error: doc.error,
+    pageCount: doc.pageCount,
+    stats: doc.stats,
+    warnings: doc.warnings,
+  };
+  if (kind === "srs") {
+    const [requirements, atoms] = await Promise.all([
+      listRequirements(getPostgresPool(), project.id),
+      listRequirementAtoms(getPostgresPool(), project.id),
+    ]);
+    res.json({ document, requirementCount: requirements.length, atomCount: atoms.length });
+    return;
+  }
+  const designUnits = await listDesignUnits(getPostgresPool(), project.id);
+  res.json({ document, designUnitCount: designUnits.length });
 });
 
 // 前端入口：项目详情页「撤销导入」按钮（ProjectDetailPage.tsx:97）
@@ -195,179 +224,4 @@ documentsRouter.post("/projects/:projectId/documents/:docId/enrich", async (req,
   });
   void runEnrichment(doc.id);
   res.json({ ok: true, status: "enriching" });
-});
-
-/**
- * 手工新增需求单元。
- *
- * 校验类型并生成 SRS-MAN 编号。
- *
- * 前端入口：需求结构页「添加需求单元」弹窗提交（RequirementsPage.tsx:152）
- */
-documentsRouter.post("/projects/:projectId/requirements", async (req, res) => {
-  const projectId = req.params.projectId;
-  const data = await getStore();
-  const project = data.projects.find((item) => item.id === projectId);
-  if (!project) {
-    res.status(404).json({ error: "项目不存在" });
-    return;
-  }
-  const typeRaw = req.body?.type !== undefined ? String(req.body.type) : undefined;
-  if (typeRaw !== undefined && !REQUIREMENT_TYPES.includes(typeRaw as RequirementType)) {
-    res.status(400).json({ error: "无效的需求类型" });
-    return;
-  }
-  try {
-    const unit = await addManualRequirement(projectId, {
-      type: typeRaw,
-      title: req.body?.title !== undefined ? String(req.body.title) : undefined,
-      description: req.body?.description !== undefined ? String(req.body.description) : undefined,
-      detail: req.body?.detail !== undefined ? String(req.body.detail) : undefined,
-      subsystem: req.body?.subsystem !== undefined ? String(req.body.subsystem) : undefined,
-      testSpec: req.body?.testSpec !== undefined ? String(req.body.testSpec) : undefined,
-      obligations: req.body?.obligations,
-      sourceId: req.body?.sourceId !== undefined ? String(req.body.sourceId) : undefined,
-      reviewNote: req.body?.reviewNote !== undefined ? String(req.body.reviewNote) : undefined,
-    });
-    res.status(201).json({ unit });
-  } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
-  }
-});
-
-// 前端入口：需求结构页「删除需求单元」按钮（RequirementsPage.tsx:182）
-documentsRouter.delete("/projects/:projectId/requirements/:code", async (req, res) => {
-  const projectId = req.params.projectId;
-  const data = await getStore();
-  const project = data.projects.find((item) => item.id === projectId);
-  if (!project) {
-    res.status(404).json({ error: "项目不存在" });
-    return;
-  }
-  try {
-    const deleted = await deleteRequirementUnit(projectId, req.params.code);
-    if (!deleted) {
-      res.status(404).json({ error: "需求单元不存在" });
-      return;
-    }
-    res.json({ ok: true, deleted });
-  } catch (err) {
-    res.status(409).json({ error: (err as Error).message });
-  }
-});
-
-// 前端入口：需求结构页「保存需求类型」按钮（RequirementsPage.tsx:120）
-documentsRouter.patch("/projects/:projectId/requirements/:code", async (req, res) => {
-  const projectId = req.params.projectId;
-  const code = req.params.code;
-  const typeRaw = req.body?.type !== undefined ? String(req.body.type) : undefined;
-  if (typeRaw !== undefined && !REQUIREMENT_TYPES.includes(typeRaw as RequirementType)) {
-    res.status(400).json({ error: "无效的需求类型" });
-    return;
-  }
-  const note = req.body?.reviewNote !== undefined ? String(req.body.reviewNote).slice(0, 500) : undefined;
-  const reviewStatus = req.body?.reviewStatus === "confirmed" ? "confirmed" : req.body?.reviewStatus === "pending" ? "pending" : undefined;
-
-  const result = await mutateStore((data) => {
-    const doc = data.documents
-      .filter((d) => d.projectId === projectId && d.kind === "srs")
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    if (!doc) return undefined;
-    const unit = doc.requirements.find((r) => r.code === code);
-    if (!unit) return undefined;
-    if (typeRaw !== undefined) unit.type = typeRaw as RequirementType;
-    if (note !== undefined) unit.reviewNote = note;
-    if (reviewStatus !== undefined) unit.reviewStatus = reviewStatus;
-    recomputeRequirementStats(doc);
-    doc.updatedAt = nowIso();
-    const project = data.projects.find((p) => p.id === projectId);
-    if (project) project.updatedAt = nowIso();
-    return { unit, stats: doc.stats, type: unit.type };
-  });
-  if (!result) {
-    res.status(404).json({ error: "需求单元不存在" });
-    return;
-  }
-  res.json(result);
-});
-
-/**
- * 手工新增设计单元。
- *
- * 校验类型并生成 SDD-MAN 编号。
- *
- * 前端入口：设计结构页「添加设计单元」弹窗提交（DesignPage.tsx:168）
- */
-documentsRouter.post("/projects/:projectId/design-units", async (req, res) => {
-  const projectId = req.params.projectId;
-  const data = await getStore();
-  const project = data.projects.find((item) => item.id === projectId);
-  if (!project) {
-    res.status(404).json({ error: "项目不存在" });
-    return;
-  }
-  try {
-    const unit = await addManualDesignUnit(projectId, {
-      type: req.body?.type !== undefined ? String(req.body.type) : undefined,
-      name: req.body?.name !== undefined ? String(req.body.name) : undefined,
-      description: req.body?.description !== undefined ? String(req.body.description) : undefined,
-      detail: req.body?.detail !== undefined ? String(req.body.detail) : undefined,
-      subsystem: req.body?.subsystem !== undefined ? String(req.body.subsystem) : undefined,
-      interfaceText: req.body?.interfaceText !== undefined ? String(req.body.interfaceText) : undefined,
-      input: req.body?.input !== undefined ? String(req.body.input) : undefined,
-      output: req.body?.output !== undefined ? String(req.body.output) : undefined,
-      obligations: req.body?.obligations,
-      sourceId: req.body?.sourceId !== undefined ? String(req.body.sourceId) : undefined,
-      reviewNote: req.body?.reviewNote !== undefined ? String(req.body.reviewNote) : undefined,
-    });
-    res.status(201).json({ unit });
-  } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
-  }
-});
-
-// 前端入口：设计结构页「删除设计单元」按钮（DesignPage.tsx:201）
-documentsRouter.delete("/projects/:projectId/design-units/:code", async (req, res) => {
-  const projectId = req.params.projectId;
-  const data = await getStore();
-  const project = data.projects.find((item) => item.id === projectId);
-  if (!project) {
-    res.status(404).json({ error: "项目不存在" });
-    return;
-  }
-  try {
-    const deleted = await deleteDesignUnit(projectId, req.params.code);
-    if (!deleted) {
-      res.status(404).json({ error: "设计单元不存在" });
-      return;
-    }
-    res.json({ ok: true, deleted });
-  } catch (err) {
-    res.status(409).json({ error: (err as Error).message });
-  }
-});
-
-// 前端入口：设计结构页「标记审核通过」按钮（DesignPage.tsx:140）
-documentsRouter.patch("/projects/:projectId/design-units/:code", async (req, res) => {
-  const projectId = req.params.projectId;
-  const code = req.params.code;
-  const note = req.body?.reviewNote !== undefined ? String(req.body.reviewNote).slice(0, 500) : undefined;
-  const reviewStatus = req.body?.reviewStatus === "confirmed" ? "confirmed" : req.body?.reviewStatus === "pending" ? "pending" : undefined;
-  const result = await mutateStore((data) => {
-    const doc = data.documents
-      .filter((d) => d.projectId === projectId && d.kind === "sdd")
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    if (!doc) return undefined;
-    const unit = doc.designUnits.find((u) => u.code === code);
-    if (!unit) return undefined;
-    if (note !== undefined) unit.reviewNote = note;
-    if (reviewStatus !== undefined) unit.reviewStatus = reviewStatus;
-    doc.updatedAt = nowIso();
-    return { unit };
-  });
-  if (!result) {
-    res.status(404).json({ error: "设计单元不存在" });
-    return;
-  }
-  res.json(result);
 });

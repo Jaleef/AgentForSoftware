@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir, isLlmConfigured, readSettings } from "./store.js";
 import { projectsRouter } from "./routes/projects.js";
+import { contentRouter } from "./routes/content.js";
 import { documentsRouter } from "./routes/documents.js";
 import { snapshotsRouter } from "./routes/snapshots.js";
 import { campaignsRouter } from "./routes/campaigns.js";
@@ -48,6 +49,7 @@ app.get("/api/health", async (_req, res) => {
 
 // 将不同的路由统一挂载到 /api 前缀下面
 app.use("/api", projectsRouter);
+app.use("/api", contentRouter);
 app.use("/api", documentsRouter);
 app.use("/api", snapshotsRouter);
 app.use("/api", campaignsRouter);
