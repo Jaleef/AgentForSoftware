@@ -4,6 +4,8 @@
  * 定义文档、需求点/单元、设计点/单元、代码快照、评价关系、覆盖矩阵和设置结构。
  */
 
+import type { AtomicLink, Coverage } from "./domain/types.js";
+
 export type DocumentKind = "srs" | "sdd";
 
 export type RequirementType =
@@ -422,6 +424,8 @@ export interface Campaign {
   model: string;
   method: "llm" | "heuristic";
   relations: Relation[];
+  coverages?: Coverage[];
+  atomicLinks?: AtomicLink[];
   summary?: CampaignSummary;
   warnings?: string[];
   error?: string;

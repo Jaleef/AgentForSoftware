@@ -1,7 +1,12 @@
 {
   "ignoreExportsUsedInFile": true,
   "ignore": [
-    "server/src/tools/**"
+    "server/src/tools/**",
+    "server/src/evaluation/engine.ts",
+    "server/src/evaluation/hybrid.ts",
+    "server/src/evaluation/obligations.ts",
+    "server/src/evaluation/rerank.ts",
+    "server/src/evaluation/retrieval.ts"
   ],
   "rules": {
     "files": "error",

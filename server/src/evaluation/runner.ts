@@ -1,13 +1,21 @@
 /**
  * 评价任务后台运行器。
  *
- * 负责预检 LLM、加载最新文档/快照、更新进度、取消任务和重启恢复。
+ * 加载 PostgreSQL 新内容表，走原子级检索 + LLM 判定 + Coverage 聚合。
+ * 不再回退到旧评价引擎或启发式规则。
  */
 
 import type { Campaign } from "../types.js";
 import { LlmClient } from "../llm/client.js";
-import { runEvaluation, CancelledError } from "./engine.js";
+import { atomJudgeBatchSize } from "./atomJudgement.js";
+import { evaluateContent } from "./contentEvaluation.js";
 import { getStore, mutateStore, readSettings } from "../store.js";
+import {
+  listDesignUnits,
+  listRequirementAtoms,
+  listRequirements,
+} from "../storage/contentRepository.js";
+import { getPostgresPool } from "../storage/postgres.js";
 import { nowIso } from "../util/id.js";
 
 const controllers = new Map<string, AbortController>();
@@ -26,7 +34,11 @@ export function isCampaignRunning(campaignId: string): boolean {
 /**
  * 后台启动一次评价任务。
  *
- * 负责 LLM 预检、加载最新文档/快照、写入进度、处理取消和异常。
+ * 新链路要求：
+ * - 已有 Requirement + RequirementAtom + DesignUnit；
+ * - 所有原子/设计已有 embedding；
+ * - LLM 可用；
+ * - 只支持 requirement_design 层级。
  */
 export async function startCampaignRun(campaignId: string, projectId: string): Promise<void> {
   const controller = new AbortController();
@@ -44,81 +56,76 @@ export async function startCampaignRun(campaignId: string, projectId: string): P
     const store = await getStore();
     const campaign = store.campaigns.find((c) => c.id === campaignId && c.projectId === projectId);
     if (!campaign) throw new Error("评价任务不存在");
-    const requirementsDoc = store.documents
-      .filter((d) => d.projectId === projectId && d.kind === "srs")
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    const designDoc = store.documents
-      .filter((d) => d.projectId === projectId && d.kind === "sdd")
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))[0];
-    const snapshot = store.snapshots
-      .filter((s) => s.projectId === projectId && s.status === "ready")
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-
-    const settings = (await readSettings()).llm;
-    let useLlm = !settings.mock && Boolean(settings.apiKey && settings.baseUrl && settings.model);
-    client = useLlm ? new LlmClient(settings) : undefined;
-    let preflightWarning = "";
-    if (client) {
-      try {
-        await client.testConnection();
-      } catch (err) {
-        useLlm = false;
-        client = undefined;
-        preflightWarning = `LLM 连接测试失败，本次评价已回退为启发式规则：${(err as Error).message}`;
-      }
+    if (campaign.levels.includes("design_code")) {
+      throw new Error("设计→代码评价尚未迁移到新链路，请只选择“需求→设计”。");
     }
+    const settings = (await readSettings()).llm;
+    if (settings.mock || !settings.apiKey || !settings.baseUrl || !settings.model) {
+      throw new Error("未配置可用 LLM，无法执行评价。");
+    }
+    client = new LlmClient(settings);
+    await client.testConnection();
+    client.resetUsage();
 
-    client?.resetUsage();
+    const pool = getPostgresPool();
+    const [requirements, atoms, designs] = await Promise.all([
+      listRequirements(pool, projectId),
+      listRequirementAtoms(pool, projectId),
+      listDesignUnits(pool, projectId),
+    ]);
+    if (!requirements.length) throw new Error("没有可评价的需求单元，请先整理需求文档。");
+    if (!atoms.length) throw new Error("没有可评价的原子需求，请先整理需求文档。");
+    if (!designs.length) throw new Error("没有可评价的设计单元，请先整理设计文档。");
+
     await update((c) => {
       c.status = "running";
       c.phase = "preparing";
       c.startedAt = nowIso();
-      c.progress = { done: 0, total: 1, message: "正在准备文档与代码索引…" };
-      c.provider = useLlm ? "openai-compatible" : "heuristic";
-      c.model = useLlm ? settings.model : "规则匹配";
+      c.progress = { done: 0, total: 1, message: "正在准备原子需求与设计索引…" };
+      c.provider = "openai-compatible";
+      c.model = settings.model;
       c.profile = c.profile ?? "balanced";
     });
 
-    const result = await runEvaluation({
-      levels: campaign.levels,
-      profile: campaign.profile ?? "balanced",
-      subsystems: campaign.subsystems ?? [],
-      requirements: requirementsDoc?.requirements ?? [],
-      designUnits: designDoc?.designUnits ?? [],
-      snapshot,
+    const result = await evaluateContent(
+      pool,
+      campaign.id,
+      projectId,
+      requirements,
+      atoms,
+      designs,
       client,
-      concurrency: Math.max(1, Math.min(settings.concurrency || 3, 8)),
-      signal: controller.signal,
-      onProgress: (phase, done, total, message) => {
-        void update((c) => {
-          c.phase = phase;
-          c.progress = { done, total, message };
-        });
+      {
+        signal: controller.signal,
+        batchSize: atomJudgeBatchSize(),
+        onProgress: (phase, done, total, message) => {
+          void update((c) => {
+            c.phase = phase;
+            c.progress = { done, total, message };
+          });
+        },
       },
-    });
+    );
 
-    const warnings = [...result.warnings];
-    if (preflightWarning) warnings.unshift(preflightWarning);
-    if (!useLlm && !preflightWarning) {
-      warnings.unshift(
-        settings.mock
-          ? "当前为演示模式（Mock），未调用真实 LLM，评价结果来自启发式规则。"
-          : "未配置可用的 LLM API Key，本次评价使用启发式规则；结果仅供初筛。",
-      );
-    }
     await update((c) => {
       c.status = "completed";
       c.phase = "completed";
-      c.relations = result.relations;
+      c.coverages = result.coverages;
+      c.atomicLinks = result.links;
+      c.relations = [];
       c.summary = result.summary;
-      c.method = result.method;
-      c.warnings = warnings;
+      c.method = "llm";
+      c.warnings = result.warnings;
       c.usage = client?.usage;
-      c.progress = { done: 1, total: 1, message: `已完成 ${result.relations.length} 条一致性判定` };
+      c.progress = {
+        done: 1,
+        total: 1,
+        message: `已完成 ${result.coverages.length} 条需求覆盖判定`,
+      };
       c.finishedAt = nowIso();
     });
   } catch (err) {
-    const aborted = controller.signal.aborted || err instanceof CancelledError;
+    const aborted = controller.signal.aborted;
     await update((c) => {
       c.status = aborted ? "cancelled" : "failed";
       c.error = aborted ? "任务已取消" : (err as Error).message;
