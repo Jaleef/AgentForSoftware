@@ -394,6 +394,63 @@ export interface ScoreBucket {
   score: number;
 }
 
+export interface Coverage {
+  id: string;
+  campaignId: string;
+  level: "requirement_design" | "design_code";
+  sourceId: string;
+  sourceCode: string;
+  sourceName: string;
+  sourceType: string;
+  sourceSubsystem: string;
+  targetIds: string[];
+  targetCodes: string[];
+  targetNames: string[];
+  status: RelationStatus;
+  confidence: number;
+  severity: "P0" | "P1" | "P2" | "none";
+  rationale: string;
+  evidence: string;
+  gaps: string[];
+  suggestions: string;
+  method: "llm" | "heuristic";
+  reviewStatus: "pending" | "accepted" | "rejected";
+  reviewNote: string;
+  coverageRatio: number;
+  atomCoverages: Array<{
+    atomId: string;
+    text: string;
+    status: "covered" | "partial" | "conflicting" | "missing";
+    coveredBy: string[];
+  }>;
+  designContributions: Array<{
+    designId: string;
+    designCode: string;
+    designName: string;
+    coveredAtomIds: string[];
+    partialAtomIds: string[];
+    conflictingAtomIds: string[];
+    contributionRatio: number;
+    evidence: string;
+    confidence: number;
+  }>;
+  createdAt: string;
+}
+
+export interface AtomicLink {
+  id: string;
+  campaignId: string;
+  projectId: string;
+  atomId: string;
+  requirementId: string;
+  designId: string;
+  status: "covered" | "partial" | "conflicting";
+  confidence: number;
+  evidence: string;
+  method: "llm" | "heuristic";
+  createdAt: string;
+}
+
 export interface CampaignSummary {
   score: number;
   requirementCoverage: number;
@@ -436,6 +493,8 @@ export interface Campaign {
   model: string;
   method: "llm" | "heuristic";
   relations: Relation[];
+  coverages?: Coverage[];
+  atomicLinks?: AtomicLink[];
   summary?: CampaignSummary;
   warnings?: string[];
   error?: string;

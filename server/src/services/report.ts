@@ -34,6 +34,7 @@ export function campaignMarkdown(
   documents: { srs?: StoredDocument; sdd?: StoredDocument },
 ): string {
   const summary = campaign.summary;
+  const coverages = campaign.coverages ?? [];
   const lines: string[] = [];
   lines.push(`# ${projectName} · 一致性评价报告`);
   lines.push("");
@@ -74,7 +75,7 @@ export function campaignMarkdown(
   lines.push("");
   lines.push("| 层级 | 来源 | 状态 | 联合覆盖 | 置信度 | 目标 | 说明 |");
   lines.push("| --- | --- | --- | ---: | ---: | --- | --- |");
-  for (const relation of campaign.relations) {
+  for (const relation of coverages) {
     const level = relation.level === "requirement_design" ? "需求→设计" : "设计→代码";
     const targets = relation.targetNames.length ? relation.targetNames.join("；") : "—";
     const coverage = typeof relation.coverageRatio === "number" ? pct(relation.coverageRatio * 100) : "—";
@@ -85,7 +86,7 @@ export function campaignMarkdown(
   lines.push("");
   lines.push("## 主要问题");
   lines.push("");
-  const issues = campaign.relations
+  const issues = coverages
     .filter((r) => ["missing", "mismatch", "divergent", "partial"].includes(r.status))
     .sort((a, b) => (a.severity === b.severity ? a.confidence - b.confidence : a.severity.localeCompare(b.severity)))
     .slice(0, 40);
@@ -137,7 +138,7 @@ export function campaignCsv(campaign: Campaign): string {
     "method",
     "reviewStatus",
   ];
-  const rows = campaign.relations.map((r) =>
+  const rows = (campaign.coverages ?? []).map((r) =>
     [
       r.id,
       r.level,

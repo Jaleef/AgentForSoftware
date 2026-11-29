@@ -56,7 +56,6 @@ export function EvaluationPage() {
   const [profile, setProfile] = useState<"economy" | "balanced" | "quality">("balanced");
   const [levels, setLevels] = useState<Array<"requirement_design" | "design_code">>([
     "requirement_design",
-    "design_code",
   ]);
   const [subsystems, setSubsystems] = useState<string[]>([]);
   const [levelFilter, setLevelFilter] = useState("全部");
@@ -80,7 +79,6 @@ export function EvaluationPage() {
   useEffect(() => {
     const next: Array<"requirement_design" | "design_code"> = [];
     if (hasRd) next.push("requirement_design");
-    if (hasDc) next.push("design_code");
     setLevels(next);
   }, [hasRd, hasDc]);
 

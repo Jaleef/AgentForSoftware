@@ -178,9 +178,8 @@ export function ProjectDetailPage() {
     try {
       const levels: Array<"requirement_design" | "design_code"> = [];
       if (srs && sdd) levels.push("requirement_design");
-      if (sdd && snapshot) levels.push("design_code");
       if (!levels.length) {
-        setError("请先上传需求文档、设计文档，并登记代码快照。");
+        setError("请先上传需求文档和设计文档。");
         return;
       }
       const campaign = await api.createCampaign(projectId, { levels, subsystems: [] });

@@ -7,6 +7,7 @@
 import type {
   Campaign,
   CodeFile,
+  Coverage,
   DesignUnit,
   DocumentKind,
   DocumentMeta,
@@ -46,6 +47,54 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(message);
   }
   return payload as T;
+}
+
+/** 临时前端适配：新 Coverage → 旧评价页 Relation 展示结构。 */
+function coverageToRelation(coverage: Coverage): Relation {
+  return {
+    id: coverage.id,
+    level: coverage.level,
+    sourceCode: coverage.sourceCode,
+    sourceName: coverage.sourceName,
+    sourceType: coverage.sourceType,
+    sourceSubsystem: coverage.sourceSubsystem,
+    targetCodes: coverage.targetCodes,
+    targetNames: coverage.targetNames,
+    status: coverage.status,
+    confidence: coverage.confidence,
+    severity: coverage.severity,
+    rationale: coverage.rationale,
+    evidence: coverage.evidence,
+    gaps: coverage.gaps,
+    suggestions: coverage.suggestions,
+    method: coverage.method,
+    reviewStatus: coverage.reviewStatus,
+    reviewNote: coverage.reviewNote,
+    coverageRatio: coverage.coverageRatio,
+    targetCoverages: coverage.designContributions.map((item) => ({
+      targetCode: item.designCode,
+      targetName: item.designName,
+      coveredObligationIds: item.coveredAtomIds,
+      partialObligationIds: item.partialAtomIds,
+      conflictingObligationIds: item.conflictingAtomIds,
+      contributionRatio: item.contributionRatio,
+      evidence: item.evidence,
+      confidence: item.confidence,
+    })),
+    obligations: coverage.atomCoverages.map((item) => ({
+      id: item.atomId,
+      text: item.text,
+      status: item.status,
+      coveredBy: item.coveredBy,
+    })),
+  };
+}
+
+function normalizeCampaign(campaign: Campaign): Campaign {
+  if (!campaign.relations?.length && campaign.coverages?.length) {
+    return { ...campaign, relations: campaign.coverages.map(coverageToRelation) };
+  }
+  return campaign;
 }
 
 /**
@@ -185,11 +234,13 @@ export const api = {
   listCampaigns: (projectId: string) =>
     request<{ campaigns: Campaign[] }>(`/projects/${projectId}/campaigns`).then((r) => r.campaigns),
   getCampaign: (projectId: string, campaignId: string) =>
-    request<{ campaign: Campaign }>(`/projects/${projectId}/campaigns/${campaignId}`).then((r) => r.campaign),
+    request<{ campaign: Campaign }>(`/projects/${projectId}/campaigns/${campaignId}`).then((r) =>
+      normalizeCampaign(r.campaign),
+    ),
   getCampaignStatus: (projectId: string, campaignId: string) =>
     request<{ campaign: Campaign }>(
       `/projects/${projectId}/campaigns/${campaignId}?statusOnly=1`,
-    ).then((r) => r.campaign),
+    ).then((r) => normalizeCampaign(r.campaign)),
   createCampaign: (
     projectId: string,
     payload: {
@@ -212,8 +263,8 @@ export const api = {
     reviewStatus: "pending" | "accepted" | "rejected",
     reviewNote = "",
   ) =>
-    request<{ relation: Relation }>(
-      `/projects/${projectId}/campaigns/${campaignId}/relations/${relationId}`,
+    request<{ coverage: Coverage }>(
+      `/projects/${projectId}/campaigns/${campaignId}/coverages/${relationId}`,
       { method: "PATCH", body: JSON.stringify({ reviewStatus, reviewNote }) },
     ),
   exportReportUrl: (projectId: string, campaignId: string, format: "md" | "csv" | "json") =>
