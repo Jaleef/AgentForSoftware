@@ -12,8 +12,8 @@ import type { LlmSettings } from "../types.js";
 
 /*
  * .env 中所有键都会由 dotenv 载入 process.env；本文件只负责 LLM 配置和
- * 来源诊断。EMBEDDING_* 由 evaluation/embeddings.ts 读取，RERANK_* 由
- * evaluation/rerank.ts 读取，避免把可选检索配置耦合进 LLM 设置。
+ * 来源诊断。EMBEDDING_* 由 evaluation/embeddings.ts 读取；旧 RERANK_* 已
+ * 退出新链路，避免把可选配置耦合进 LLM 设置。
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
