@@ -9,15 +9,16 @@ import type {
   CodeFile,
   DesignUnit,
   DocumentKind,
+  DocumentMeta,
   DocumentSummary,
   LlmSettings,
   ProjectSummary,
   Relation,
+  Requirement,
+  RequirementAtom,
   RequirementType,
-  RequirementUnit,
   SettingsResponse,
   SnapshotMeta,
-  StoredDocument,
 } from "./types";
 
 /**
@@ -66,7 +67,9 @@ export const api = {
   listDocuments: (projectId: string) =>
     request<{ documents: DocumentSummary[] }>(`/projects/${projectId}/documents`).then((r) => r.documents),
   getDocument: (projectId: string, kind: DocumentKind) =>
-    request<{ document: StoredDocument }>(`/projects/${projectId}/documents/${kind}`).then((r) => r.document),
+    request<{ document: DocumentMeta; requirementCount?: number; atomCount?: number; designUnitCount?: number }>(
+      `/projects/${projectId}/documents/${kind}`,
+    ).then((r) => r.document),
   uploadDocument: (projectId: string, kind: DocumentKind, file: File, useLlm: boolean) => {
     const form = new FormData();
     form.append("file", file);
@@ -85,6 +88,14 @@ export const api = {
     }).then((r) => r.document),
   enrichDocument: (projectId: string, docId: string) =>
     request<{ ok: boolean }>(`/projects/${projectId}/documents/${docId}/enrich`, { method: "POST" }),
+  listRequirements: (projectId: string) =>
+    request<{ requirements: Requirement[]; atoms: RequirementAtom[] }>(
+      `/projects/${projectId}/requirements`,
+    ),
+  getRequirement: (projectId: string, requirementId: string) =>
+    request<{ requirement: Requirement; atoms: RequirementAtom[] }>(
+      `/projects/${projectId}/requirements/${requirementId}`,
+    ),
   createRequirement: (
     projectId: string,
     input: {
@@ -94,27 +105,34 @@ export const api = {
       detail?: string;
       subsystem?: string;
       testSpec?: string;
-      obligations?: string;
+      atoms: Array<{ text: string; sourceQuote?: string }>;
       sourceId?: string;
     },
   ) =>
-    request<{ unit: RequirementUnit }>(`/projects/${projectId}/requirements`, {
+    request<{ requirement: Requirement; atoms: RequirementAtom[] }>(`/projects/${projectId}/requirements`, {
       method: "POST",
       body: JSON.stringify(input),
-    }).then((r) => r.unit),
-  deleteRequirement: (projectId: string, code: string) =>
-    request<{ ok: boolean; deleted: RequirementUnit }>(`/projects/${projectId}/requirements/${code}`, {
+    }),
+  deleteRequirement: (projectId: string, requirementId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/requirements/${requirementId}`, {
       method: "DELETE",
     }),
   patchRequirement: (
     projectId: string,
-    code: string,
+    requirementId: string,
     patch: { type?: RequirementType; reviewNote?: string; reviewStatus?: "pending" | "confirmed" },
   ) =>
-    request<{ unit: unknown }>(`/projects/${projectId}/requirements/${code}`, {
+    request<{ requirement: Requirement }>(`/projects/${projectId}/requirements/${requirementId}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+
+  listDesignUnits: (projectId: string) =>
+    request<{ designUnits: DesignUnit[] }>(`/projects/${projectId}/design-units`).then((r) => r.designUnits),
+  getDesignUnit: (projectId: string, designId: string) =>
+    request<{ designUnit: DesignUnit }>(`/projects/${projectId}/design-units/${designId}`).then(
+      (r) => r.designUnit,
+    ),
   createDesignUnit: (
     projectId: string,
     input: {
@@ -126,24 +144,24 @@ export const api = {
       interfaceText?: string;
       input?: string;
       output?: string;
-      obligations?: string;
+      capabilities?: string[];
       sourceId?: string;
     },
   ) =>
-    request<{ unit: DesignUnit }>(`/projects/${projectId}/design-units`, {
+    request<{ designUnit: DesignUnit }>(`/projects/${projectId}/design-units`, {
       method: "POST",
       body: JSON.stringify(input),
-    }).then((r) => r.unit),
-  deleteDesignUnit: (projectId: string, code: string) =>
-    request<{ ok: boolean; deleted: DesignUnit }>(`/projects/${projectId}/design-units/${code}`, {
+    }).then((r) => r.designUnit),
+  deleteDesignUnit: (projectId: string, designId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/design-units/${designId}`, {
       method: "DELETE",
     }),
   patchDesignUnit: (
     projectId: string,
-    code: string,
-    patch: { reviewNote?: string; reviewStatus?: "pending" | "confirmed" },
+    designId: string,
+    patch: { reviewNote?: string; reviewStatus?: "pending" | "confirmed"; capabilities?: string[] },
   ) =>
-    request<{ unit: unknown }>(`/projects/${projectId}/design-units/${code}`, {
+    request<{ designUnit: DesignUnit }>(`/projects/${projectId}/design-units/${designId}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),

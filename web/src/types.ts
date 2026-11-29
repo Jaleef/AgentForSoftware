@@ -95,6 +95,56 @@ export interface RequirementUnit {
   reviewNote: string;
 }
 
+export interface Requirement {
+  id: string;
+  projectId: string;
+  documentId: string;
+  code: string;
+  type: RequirementType;
+  subsystem: string;
+  title: string;
+  summary: string;
+  description: string;
+  detail: string;
+  testSpec: string;
+  chapter: string;
+  chapterPath: string[];
+  sourceLocation: SourceLocation;
+  sourceId: string;
+  parentSourceId: string;
+  confidence: number;
+  origin: "rule" | "llm" | "manual";
+  reviewStatus: "pending" | "confirmed";
+  reviewNote: string;
+  atomIds: string[];
+  atomCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequirementAtom {
+  id: string;
+  projectId: string;
+  requirementId: string;
+  ordinal: number;
+  text: string;
+  sourceQuote: string;
+  chapter: string;
+  chapterPath: string[];
+  sourceLocation: SourceLocation;
+  sourceId: string;
+  sourcePointId?: string;
+  hasEmbedding?: boolean;
+  embeddingModel?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RequirementWorkspace {
+  requirements: Requirement[];
+  atoms: RequirementAtom[];
+}
+
 export interface DbField {
   name: string;
   meaning: string;
@@ -105,31 +155,36 @@ export interface DbField {
 }
 
 export interface DesignUnit {
+  id: string;
+  projectId: string;
+  documentId: string;
   code: string;
-  pointId?: string;
-  sourceKind?: "table" | "database" | "text" | "manual";
-  structureOrigin?: "rule" | "llm" | "manual";
-  sourceId: string;
-  parentSourceId: string;
   type: "模块" | "子功能" | "数据表" | "页面";
   subsystem: string;
   name: string;
+  summary: string;
   description: string;
   detail: string;
+  sourceQuote: string;
   interfaceText: string;
   input: string;
   output: string;
-  chapter: string;
-  chapterPath?: string[];
-  location: SourceLocation;
-  confidence: number;
-  origin: "rule" | "llm" | "manual";
-  summary: string;
-  obligations: string[];
+  capabilities: string[];
   keywords: string[];
   fields: DbField[];
+  chapter: string;
+  chapterPath: string[];
+  sourceLocation: SourceLocation;
+  sourceId: string;
+  parentSourceId: string;
+  confidence: number;
+  origin: "rule" | "llm" | "manual";
   reviewStatus: "pending" | "confirmed";
   reviewNote: string;
+  hasEmbedding?: boolean;
+  embeddingModel?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface OutlineNode {
@@ -147,6 +202,25 @@ export interface DocumentStats {
   pages: number;
   tables: number;
   paragraphs: number;
+}
+
+export interface DocumentMeta {
+  id: string;
+  projectId: string;
+  kind: DocumentKind;
+  filename: string;
+  originalName: string;
+  size: number;
+  sha256: string;
+  version: string;
+  uploadedAt: string;
+  updatedAt: string;
+  status: "parsed" | "parsing" | "enriching" | "failed";
+  useLlm: boolean;
+  error?: string;
+  pageCount: number;
+  stats: DocumentStats;
+  warnings: string[];
 }
 
 export interface StoredDocument {

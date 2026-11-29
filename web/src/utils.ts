@@ -4,7 +4,7 @@
  * 提供类型颜色、层级名称、定位文本和按子系统分组。
  */
 
-import type { DesignUnit, RequirementType, RequirementUnit } from "./types";
+import type { DesignUnit, Requirement, RequirementType } from "./types";
 
 export type Tone = "blue" | "green" | "amber" | "red" | "purple" | "gray" | "cyan";
 
@@ -40,9 +40,9 @@ export function levelLabel(level: string): string {
   return level === "requirement_design" ? "需求 → 设计" : "设计 → 代码";
 }
 
-export function unitLocator(unit: RequirementUnit | DesignUnit): string {
-  if (!unit.location.page) return "手工添加";
-  return `第 ${unit.location.page} 页 · 第 ${unit.location.line} 行`;
+export function unitLocator(unit: Requirement | DesignUnit): string {
+  if (!unit.sourceLocation.page) return "手工添加";
+  return `第 ${unit.sourceLocation.page} 页 · 第 ${unit.sourceLocation.line} 行`;
 }
 
 /**

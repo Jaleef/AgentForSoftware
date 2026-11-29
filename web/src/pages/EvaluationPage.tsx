@@ -34,8 +34,8 @@ export function EvaluationPage() {
   const { projectId = "" } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const project = useResource(() => api.getProject(projectId), [projectId], { key: "project" });
-  const designDoc = useResource(() => api.getDocument(projectId, "sdd"), [projectId], {
-    key: "document-sdd",
+  const designDoc = useResource(() => api.listDesignUnits(projectId), [projectId], {
+    key: "design-units",
   });
   const snapshot = useResource(
     () => api.listSnapshots(projectId).then((list) => list.find((item) => item.status === "ready")),
@@ -179,7 +179,7 @@ export function EvaluationPage() {
   });
   const selectedRelation = relations.find((relation) => relation.id === selectedRelationId) ?? filteredRelations[0];
   const peekDesign = peekDesignCode
-    ? designDoc.data?.designUnits.find((unit) => unit.code === peekDesignCode)
+    ? designDoc.data?.find((unit) => unit.code === peekDesignCode)
     : undefined;
 
   return (
@@ -563,12 +563,12 @@ function DesignPeek({
             )}
 
             <div className="detail-section">
-              <div className="section-label">设计义务 ({unit.obligations.length})</div>
+              <div className="section-label">设计能力 ({unit.capabilities.length})</div>
               <ol className="obligations">
-                {unit.obligations.map((item, index) => (
+                {unit.capabilities.map((item, index) => (
                   <li key={index}>{item}</li>
                 ))}
-                {!unit.obligations.length && <li className="muted">暂无设计义务。</li>}
+                {!unit.capabilities.length && <li className="muted">暂无设计能力。</li>}
               </ol>
             </div>
 
@@ -625,7 +625,7 @@ function DesignPeek({
               <MetaItem label="源文档 ID" value={unit.sourceId || "—"} muted={!unit.sourceId} />
               <MetaItem
                 label="定位"
-                value={unit.location.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
+                value={unit.sourceLocation.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
               />
             </div>
           </>

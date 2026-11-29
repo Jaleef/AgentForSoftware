@@ -1,7 +1,7 @@
 /**
  * 需求结构页面。
  *
- * 展示需求单元树/详情、义务、来源、审核，并支持手工新增/删除需求单元。
+ * 展示需求单元树/详情、原子需求、来源、审核，并支持手工新增/删除需求单元。
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -19,7 +19,7 @@ import {
 } from "../components/ui";
 import { IconFile, IconLink, IconPlus, IconSearch, IconTrash, IconX } from "../components/Icons";
 import { groupBySubsystem, requirementTone, unitLocator } from "../utils";
-import type { RequirementType, RequirementUnit } from "../types";
+import type { Requirement, RequirementAtom, RequirementType } from "../types";
 import { REQUIREMENT_TYPES } from "../types";
 
 interface ManualRequirementDraft {
@@ -28,7 +28,7 @@ interface ManualRequirementDraft {
   title: string;
   description: string;
   detail: string;
-  obligations: string;
+  atoms: string;
   sourceId: string;
 }
 
@@ -38,7 +38,7 @@ const emptyManualDraft: ManualRequirementDraft = {
   title: "",
   description: "",
   detail: "",
-  obligations: "",
+  atoms: "",
   sourceId: "",
 };
 
@@ -53,7 +53,12 @@ export function RequirementsPage() {
   const resource = useResource(() => api.getDocument(projectId, "srs"), [projectId], {
     key: "document-srs",
   });
+  const content = useResource(() => api.listRequirements(projectId), [projectId], {
+    key: "requirements-workspace",
+  });
   const doc = resource.data;
+  const workspace = content.data;
+  const atoms = workspace?.atoms ?? [];
 
   const [origin, setOrigin] = useState("全部");
   const [subsystem, setSubsystem] = useState("全部");
@@ -72,7 +77,7 @@ export function RequirementsPage() {
   const [addError, setAddError] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  const units = doc?.requirements ?? [];
+  const units = workspace?.requirements ?? [];
   const selected = units.find((unit) => unit.code === selectedCode) ?? units[0];
 
   useEffect(() => {
@@ -89,6 +94,7 @@ export function RequirementsPage() {
   useInterval(
     () => {
       resource.reload();
+      content.reload();
     },
     doc?.status === "enriching" ? 2500 : null,
   );
@@ -117,13 +123,14 @@ export function RequirementsPage() {
     setSaving(true);
     setNotice("");
     try {
-      await api.patchRequirement(projectId, selected.code, {
+      await api.patchRequirement(projectId, selected.id, {
         type: reviewType,
         reviewNote,
         reviewStatus: "confirmed",
       });
       setNotice("需求类型与审核备注已保存。");
       resource.reload();
+      content.reload();
     } catch (err) {
       setNotice((err as Error).message);
     } finally {
@@ -149,19 +156,28 @@ export function RequirementsPage() {
     setAdding(true);
     setAddError("");
     try {
-      const unit = await api.createRequirement(projectId, {
+      const atomInputs = draft.atoms
+        .split(/\r?\n|；|;/)
+        .map((text) => text.trim())
+        .filter(Boolean)
+        .map((text) => ({ text, sourceQuote: text }));
+      if (!atomInputs.length) {
+        throw new Error("请至少填写一条原子需求。");
+      }
+      const created = await api.createRequirement(projectId, {
         type: draft.type,
         title: draft.title.trim() || undefined,
         description: draft.description.trim(),
         detail: draft.detail.trim() || undefined,
         subsystem: draft.subsystem.trim() || "全局",
-        obligations: draft.obligations,
+        atoms: atomInputs,
         sourceId: draft.sourceId.trim() || undefined,
       });
       setShowAdd(false);
-      setNotice(`已添加需求单元 ${unit.code}。`);
-      setSelectedCode(unit.code);
+      setNotice(`已添加需求单元 ${created.requirement.code}。`);
+      setSelectedCode(created.requirement.code);
       resource.reload();
+      content.reload();
     } catch (err) {
       setAddError((err as Error).message);
     } finally {
@@ -179,10 +195,11 @@ export function RequirementsPage() {
     setDeleting(true);
     setNotice("");
     try {
-      await api.deleteRequirement(projectId, selected.code);
+      await api.deleteRequirement(projectId, selected.id);
       setNotice(`已删除需求单元 ${selected.code}。`);
       setSelectedCode(null);
       resource.reload();
+      content.reload();
     } catch (err) {
       setNotice((err as Error).message);
     } finally {
@@ -247,8 +264,8 @@ export function RequirementsPage() {
             <div className="stat-label">需求单元</div>
           </div>
           <div className="stat">
-            <div className="stat-value small-value">{doc.requirementPoints?.length ?? 0}</div>
-            <div className="stat-label">需求点（含候选）</div>
+            <div className="stat-value small-value">{atoms.length}</div>
+            <div className="stat-label">原子需求</div>
           </div>
           <div className="stat">
             <div className="stat-value small-value">{doc.version}</div>
@@ -400,6 +417,7 @@ export function RequirementsPage() {
               saving={saving}
               deleting={deleting}
               canDelete={doc.status !== "enriching"}
+              atoms={atoms.filter((atom) => atom.requirementId === selected.id)}
               onType={setReviewType}
               onNote={setReviewNote}
               onSave={saveReview}
@@ -497,12 +515,12 @@ export function RequirementsPage() {
               </label>
 
               <label className="field">
-                <span>原子义务（可选，每行一条）</span>
+                <span>原子需求（必填，每行一条）</span>
                 <textarea
                   rows={3}
-                  value={draft.obligations}
-                  onChange={(event) => updateDraft({ obligations: event.target.value })}
-                  placeholder="留空则从需求描述和需求说明自动切分"
+                  value={draft.atoms}
+                  onChange={(event) => updateDraft({ atoms: event.target.value })}
+                  placeholder="每行一条原子需求，必须填写"
                 />
               </label>
 
@@ -536,7 +554,7 @@ export function RequirementsPage() {
 /**
  * 需求单元详情面板。
  *
- * 展示原文、义务、来源、置信度和审核操作。
+ * 展示原文、原子需求、来源、置信度和审核操作。
  */
 function RequirementDetail({
   unit,
@@ -546,18 +564,20 @@ function RequirementDetail({
   saving,
   deleting,
   canDelete,
+  atoms,
   onType,
   onNote,
   onSave,
   onDelete,
 }: {
-  unit: RequirementUnit;
+  unit: Requirement;
   projectId: string;
   reviewType: RequirementType;
   reviewNote: string;
   saving: boolean;
   deleting: boolean;
   canDelete: boolean;
+  atoms: RequirementAtom[];
   onType: (value: RequirementType) => void;
   onNote: (value: string) => void;
   onSave: () => void;
@@ -588,12 +608,17 @@ function RequirementDetail({
       </div>
 
       <div className="detail-section">
-        <div className="section-label">原子义务 ({unit.obligations.length})</div>
+        <div className="section-label">原子需求 ({atoms.length})</div>
         <ol className="obligations">
-          {unit.obligations.map((item, index) => (
-            <li key={index}>{item}</li>
+          {atoms.map((atom) => (
+            <li key={atom.id}>
+              {atom.text}
+              {atom.sourceQuote && atom.sourceQuote !== atom.text && (
+                <div className="muted small">原文：{atom.sourceQuote}</div>
+              )}
+            </li>
           ))}
-          {unit.obligations.length === 0 && <li className="muted">未拆分出原子义务，可重新拆分或人工补充。</li>}
+          {atoms.length === 0 && <li className="muted">尚未拆分出原子需求。</li>}
         </ol>
       </div>
 
@@ -605,7 +630,7 @@ function RequirementDetail({
         <MetaItem label="来源章节（仅追溯）" value={unit.chapter} wide />
         <MetaItem
           label="定位"
-          value={unit.location.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
+          value={unit.sourceLocation.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
         />
         <MetaItem label="置信度" value={percent(unit.confidence * 100)} />
         <MetaItem
@@ -616,18 +641,6 @@ function RequirementDetail({
               : unit.origin === "llm"
                 ? "LLM 判定文本需求点"
                 : "需求表规则解析"
-          }
-        />
-        <MetaItem
-          label="单元生成"
-          value={
-            unit.structureOrigin === "manual"
-              ? "手工添加"
-              : unit.structureOrigin === "rule"
-                ? "规则回退"
-                : unit.structureOrigin === "llm"
-                  ? "LLM 生成"
-                  : "未记录"
           }
         />
       </div>

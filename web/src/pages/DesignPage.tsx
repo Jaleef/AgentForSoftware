@@ -33,7 +33,7 @@ interface ManualDesignDraft {
   interfaceText: string;
   input: string;
   output: string;
-  obligations: string;
+  capabilities: string;
   sourceId: string;
 }
 
@@ -46,7 +46,7 @@ const emptyDesignDraft: ManualDesignDraft = {
   interfaceText: "",
   input: "",
   output: "",
-  obligations: "",
+  capabilities: "",
   sourceId: "",
 };
 
@@ -63,6 +63,9 @@ export function DesignPage() {
   const appliedFocus = useRef<string | null>(null);
   const resource = useResource(() => api.getDocument(projectId, "sdd"), [projectId], {
     key: "document-sdd",
+  });
+  const content = useResource(() => api.listDesignUnits(projectId), [projectId], {
+    key: "design-units",
   });
   const doc = resource.data;
 
@@ -82,7 +85,7 @@ export function DesignPage() {
   const [addError, setAddError] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  const units = doc?.designUnits ?? [];
+  const units = content.data ?? [];
   const selected = units.find((unit) => unit.code === selectedCode) ?? units[0];
 
   useEffect(() => {
@@ -108,6 +111,7 @@ export function DesignPage() {
   useInterval(
     () => {
       resource.reload();
+      content.reload();
     },
     doc?.status === "enriching" ? 2500 : null,
   );
@@ -137,9 +141,10 @@ export function DesignPage() {
     setSaving(true);
     setNotice("");
     try {
-      await api.patchDesignUnit(projectId, selected.code, { reviewStatus: "confirmed" });
+      await api.patchDesignUnit(projectId, selected.id, { reviewStatus: "confirmed" });
       setNotice("已标记为审核通过。");
       resource.reload();
+      content.reload();
     } catch (err) {
       setNotice((err as Error).message);
     } finally {
@@ -174,7 +179,10 @@ export function DesignPage() {
         interfaceText: draft.interfaceText.trim() || undefined,
         input: draft.input.trim() || undefined,
         output: draft.output.trim() || undefined,
-        obligations: draft.obligations,
+        capabilities: draft.capabilities
+          .split(/\r?\n|；|;/)
+          .map((item) => item.trim())
+          .filter(Boolean),
         sourceId: draft.sourceId.trim() || undefined,
       });
       setShowAdd(false);
@@ -198,10 +206,11 @@ export function DesignPage() {
     setDeleting(true);
     setNotice("");
     try {
-      await api.deleteDesignUnit(projectId, selected.code);
+      await api.deleteDesignUnit(projectId, selected.id);
       setNotice(`已删除设计单元 ${selected.code}。`);
       setSelectedCode(null);
       resource.reload();
+      content.reload();
     } catch (err) {
       setNotice((err as Error).message);
     } finally {
@@ -264,7 +273,7 @@ export function DesignPage() {
             <div className="stat-label">设计单元</div>
           </div>
           <div className="stat">
-            <div className="stat-value small-value">{doc.designPoints?.length ?? 0}</div>
+            <div className="stat-value small-value">{units.length}</div>
             <div className="stat-label">设计点（含候选）</div>
           </div>
           <div className="stat">
@@ -426,7 +435,7 @@ export function DesignPage() {
                   <div className="unit-card-desc">{unit.summary || unit.description}</div>
                   <div className="unit-card-foot">
                     <span>{unit.subsystem}</span>
-                    <span>{unit.obligations.length} 项义务</span>
+                    <span>{unit.capabilities.length} 项能力</span>
                   </div>
                 </button>
               ))}
@@ -569,9 +578,9 @@ export function DesignPage() {
                 <span>设计义务（可选，每行一条）</span>
                 <textarea
                   rows={3}
-                  value={draft.obligations}
-                  onChange={(event) => updateDraft({ obligations: event.target.value })}
-                  placeholder="留空则从设计描述、接口、输入输出自动切分"
+                  value={draft.capabilities}
+                  onChange={(event) => updateDraft({ capabilities: event.target.value })}
+                  placeholder="每行一项设计能力"
                 />
               </label>
 
@@ -651,12 +660,12 @@ function DesignDetail({
       )}
 
       <div className="detail-section">
-        <div className="section-label">设计义务 ({unit.obligations.length})</div>
+        <div className="section-label">设计能力 ({unit.capabilities.length})</div>
         <ol className="obligations">
-          {unit.obligations.map((item, index) => (
+          {unit.capabilities.map((item, index) => (
             <li key={index}>{item}</li>
           ))}
-          {unit.obligations.length === 0 && <li className="muted">尚未生成设计义务。</li>}
+          {unit.capabilities.length === 0 && <li className="muted">尚未生成设计能力。</li>}
         </ol>
       </div>
 
@@ -668,7 +677,7 @@ function DesignDetail({
         <MetaItem label="来源章节（仅追溯）" value={unit.chapter} wide />
         <MetaItem
           label="定位"
-          value={unit.location.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
+          value={unit.sourceLocation.page ? `${unitLocator(unit)}（按渲染分页估算）` : "手工添加"}
           wide
         />
         <MetaItem
@@ -681,18 +690,7 @@ function DesignDetail({
                 : "设计表规则解析"
           }
         />
-        <MetaItem
-          label="单元生成"
-          value={
-            unit.structureOrigin === "manual"
-              ? "手工添加"
-              : unit.structureOrigin === "rule"
-                ? "规则回退"
-                : unit.structureOrigin === "llm"
-                  ? "LLM 生成"
-                  : "未记录"
-          }
-        />
+
       </div>
 
       {unit.interfaceText && (
